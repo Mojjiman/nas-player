@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct NasPlayerApp: App {
     @StateObject private var settings = ServerSettings()
+    @StateObject private var tags = TagStore()
 
     init() {
         VLCLibrary.shared().loggers = [VLCLogBridge()]
@@ -11,13 +12,14 @@ struct NasPlayerApp: App {
 
     var body: some Scene {
         WindowGroup {
-            HomeView().environmentObject(settings)
+            HomeView().environmentObject(settings).environmentObject(tags)
         }
     }
 }
 
 struct HomeView: View {
     @EnvironmentObject private var settings: ServerSettings
+    @EnvironmentObject private var tags: TagStore
     @State private var showSettings = false
     @State private var playing: PlayItem?
 
@@ -41,6 +43,13 @@ struct HomeView: View {
                     }
                     if settings.smbRoot == nil, settings.stashRoot == nil {
                         Text("오른쪽 위 설정에서 NAS나 Stash 주소를 넣으세요.").foregroundStyle(.secondary)
+                    }
+                }
+                Section {
+                    NavigationLink {
+                        TagsView { playing = $0 }
+                    } label: {
+                        Label("시간 태그", systemImage: "bookmark").badge(tags.library.tagCount)
                     }
                 }
                 Section {

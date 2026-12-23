@@ -14,11 +14,11 @@ struct StashView: View {
             }
             ForEach(scenes) { scene in
                 Button {
-                    guard let url = client.streamURL(for: scene) else {
+                    guard let url = client.streamURL(sceneID: scene.id) else {
                         state = .failed("재생 주소를 만들지 못했습니다.")
                         return
                     }
-                    play(PlayItem(title: scene.name, url: url, options: [:]))
+                    play(PlayItem(title: scene.name, url: url, options: [:], source: .stash(id: scene.id)))
                 } label: {
                     VStack(alignment: .leading) {
                         Text(scene.name)

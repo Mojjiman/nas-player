@@ -10,6 +10,8 @@ struct TimeMap {
         points = [(0, 0), (position, Double(ms)), (1, Double(ms) / position)]
     }
 
+    init(lengthMs: Int32) { points = [(0, 0), (1, Double(lengthMs))] }
+
     var lengthMs: Int32 { Int32(points[points.count - 1].ms) }
 
     func position(forMs target: Int32) -> Double {

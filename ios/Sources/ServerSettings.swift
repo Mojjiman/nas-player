@@ -72,6 +72,26 @@ final class ServerSettings: ObservableObject {
         return url
     }
 
+    /// Rebuilds a playable item from a stored tag; nil when that server is not set up.
+    func playItem(for video: TaggedVideo, startMs: Int32) -> PlayItem? {
+        let url: URL?
+        var options: [String: Any] = [:]
+        switch video.source {
+        case .smb(let path):
+            var components = smbRoot.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+            components?.path = path
+            url = components?.url
+            options = smbOptions
+        case .stash(let id):
+            url = stashRoot.flatMap { StashClient(root: $0, apiKey: stashAPIKey).streamURL(sceneID: id) }
+        }
+        return url.map {
+            PlayItem(
+                title: video.title, url: $0, options: options, source: video.source,
+                startMs: startMs, knownLengthMs: video.lengthMs)
+        }
+    }
+
     /// Passed as VLC options so the password never becomes part of a URL.
     var smbOptions: [String: Any] {
         var options: [String: Any] = [:]

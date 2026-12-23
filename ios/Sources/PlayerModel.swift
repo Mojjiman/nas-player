@@ -30,6 +30,8 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     private var probe: LengthProbe?
     private var timeMap: TimeMap?
     private var pendingSeek: PendingSeek?
+    private var startMs: Int32?
+    private var statedLengthMs: Int32 = 0
 
     private struct PendingSeek {
         let targetMs: Int32
@@ -50,6 +52,7 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             AppLog.shared.add("오디오 세션 오류: \(error.localizedDescription)")
         }
         self.item = item
+        startMs = item.startMs
         surface.backgroundColor = .black
         let media = VLCMedia(url: item.url)
         media.addOptions(item.options)
@@ -82,7 +85,7 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     func seek(toMs target: Int32) {
         let clamped = max(0, lengthMs > 0 ? min(target, lengthMs) : target)
         positionMs = clamped
-        if let map = timeMap {
+        if statedLengthMs <= 0, let map = timeMap {
             pendingSeek = PendingSeek(targetMs: clamped, position: map.position(forMs: clamped))
             player.position = Float(pendingSeek?.position ?? 0)
         } else {
@@ -107,10 +110,12 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         }
     }
 
-    private func findLengthIfMissing(statedMs: Int32) {
-        guard probe == nil, statedMs <= 0, positionMs >= AppConfig.lengthProbeAfterMs, let item else { return }
+    private func findLengthIfMissing() {
+        guard statedLengthMs <= 0, positionMs > 0, let item else { return }
+        if timeMap == nil, item.knownLengthMs > 0 { timeMap = TimeMap(lengthMs: item.knownLengthMs) }
+        guard probe == nil, positionMs >= AppConfig.lengthProbeAfterMs else { return }
         probe = LengthProbe(item) { [weak self] map in
-            self?.timeMap = map
+            if let map { self?.timeMap = map }
             AppLog.shared.add(map.map { "길이를 파일 끝에서 찾음: \($0.lengthMs / 1000)초" } ?? "길이를 찾지 못했습니다.")
         }
     }
@@ -135,9 +140,13 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         stateText = name
         isPlaying = player.isPlaying
         if pendingSeek == nil { positionMs = player.time.intValue }
-        let statedMs = player.media?.length.intValue ?? 0
-        findLengthIfMissing(statedMs: statedMs)
-        lengthMs = timeMap?.lengthMs ?? statedMs
+        statedLengthMs = player.media?.length.intValue ?? 0
+        findLengthIfMissing()
+        lengthMs = statedLengthMs > 0 ? statedLengthMs : timeMap?.lengthMs ?? 0
+        if let start = startMs, lengthMs > 0, positionMs > 0 {
+            startMs = nil
+            seek(toMs: start)
+        }
     }
 
     private func updateStats() {

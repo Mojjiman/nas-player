@@ -79,8 +79,8 @@ struct StashClient {
     }
 
     /// VLC cannot send the ApiKey header, so the key goes in the query as Stash's own stream URLs do.
-    func streamURL(for scene: StashScene) -> URL? {
-        let url = root.appendingPathComponent("scene/\(scene.id)/stream")
+    func streamURL(sceneID: String) -> URL? {
+        let url = root.appendingPathComponent("scene/\(sceneID)/stream")
         guard !apiKey.isEmpty else { return url }
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         components?.queryItems = [URLQueryItem(name: "apikey", value: apiKey)]

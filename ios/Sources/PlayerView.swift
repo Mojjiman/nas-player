@@ -9,11 +9,18 @@ private struct VideoSurface: UIViewRepresentable {
 struct PlayerView: View {
     let item: PlayItem
     @StateObject private var model = PlayerModel()
+    @EnvironmentObject private var store: TagStore
     @Environment(\.dismiss) private var dismiss
     @State private var showControls = true
     @State private var showStats = true
     @State private var scrubbing: Double?
     @State private var hideTask: Task<Void, Never>?
+    @State private var selectedTag: TimeTag?
+    @State private var renaming: TimeTag?
+    /// Half the width of the slider's knob: its centre never reaches the ends of the track.
+    private static let knobInset: CGFloat = 18
+
+    private var tags: [TimeTag] { store.library.video(for: item.source)?.tags ?? [] }
 
     var body: some View {
         ZStack {
@@ -47,6 +54,23 @@ struct PlayerView: View {
             hideTask?.cancel()
             model.stop()
         }
+        .onChange(of: model.lengthMs) { _, length in
+            store.change { _ = $0.opened(item.source, title: item.title, lengthMs: length) }
+        }
+        .sensoryFeedback(.success, trigger: tags.count)
+        .confirmationDialog(
+            selectedTag.map { "\(Clock.text($0.ms)) \($0.name)" } ?? "",
+            isPresented: Binding(get: { selectedTag != nil }, set: { if !$0 { selectedTag = nil } }),
+            titleVisibility: .visible, presenting: selectedTag
+        ) { tag in
+            Button("이름 바꾸기") { renaming = tag }
+            Button("삭제", role: .destructive) {
+                store.change { $0.remove(tag.id) }
+                scheduleHide()
+            }
+            Button("취소", role: .cancel) { scheduleHide() }
+        }
+        .renameTagAlert($renaming) { scheduleHide() }
     }
 
     private var topBar: some View {
@@ -85,6 +109,7 @@ struct PlayerView: View {
 
     private var bottomBar: some View {
         VStack(spacing: 12) {
+            if !tags.isEmpty { tagRow }
             HStack(spacing: 44) {
                 Button { act { model.skip(seconds: -AppConfig.skipSeconds) } } label: {
                     Image(systemName: "gobackward.10")
@@ -100,8 +125,19 @@ struct PlayerView: View {
                 .accessibilityLabel("10초 앞으로")
             }
             .font(.title)
+            .frame(maxWidth: .infinity)
+            .overlay(alignment: .trailing) {
+                Button {
+                    act {
+                        store.change {
+                            $0.add(ms: model.positionMs, to: item.source, title: item.title, lengthMs: model.lengthMs)
+                        }
+                    }
+                } label: { Self.barIcon("bookmark.fill") }
+                    .accessibilityLabel("지금 시간에 태그 달기")
+            }
             HStack {
-                Text(Self.clock(Int32(scrubbing ?? Double(model.positionMs))))
+                Text(Clock.text(Int32(scrubbing ?? Double(model.positionMs))))
                 Slider(
                     value: Binding(
                         // Without a length the knob would jump to the right end.
@@ -118,13 +154,59 @@ struct PlayerView: View {
                     }
                 }
                 .disabled(model.lengthMs <= 0)
+                .overlay { tagMarks }
                 .accessibilityLabel("재생 위치")
-                Text(model.lengthMs > 0 ? Self.clock(model.lengthMs) : "-:--:--")
+                Text(model.lengthMs > 0 ? Clock.text(model.lengthMs) : "-:--:--")
             }
             .font(.caption.monospacedDigit())
         }
         .padding()
         .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    /// Tap jumps to the tag, a long press offers rename and delete.
+    private var tagRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(tags) { tag in
+                    HStack(spacing: 6) {
+                        Text(Clock.text(tag.ms)).monospacedDigit()
+                        if !tag.name.isEmpty { Text(tag.name).bold() }
+                    }
+                    .font(.footnote)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 36)
+                    .background(.white.opacity(0.18), in: Capsule())
+                    .contentShape(Capsule())
+                    .onTapGesture { act { model.seek(toMs: tag.ms) } }
+                    .onLongPressGesture {
+                        hideTask?.cancel()
+                        selectedTag = tag
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isButton)
+                }
+            }
+        }
+        .simultaneousGesture(DragGesture().onChanged { _ in scheduleHide() })
+    }
+
+    private var tagMarks: some View {
+        GeometryReader { area in
+            if model.lengthMs > 0 {
+                ForEach(tags) { tag in
+                    let share = min(1, CGFloat(tag.ms) / CGFloat(model.lengthMs))
+                    Capsule()
+                        .fill(.yellow)
+                        .frame(width: 3, height: 14)
+                        .position(
+                            x: Self.knobInset + share * (area.size.width - 2 * Self.knobInset),
+                            y: area.size.height / 2)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private func act(_ action: () -> Void) {
@@ -138,10 +220,5 @@ struct PlayerView: View {
             try? await Task.sleep(for: .seconds(AppConfig.controlsHideDelay))
             if !Task.isCancelled { showControls = false }
         }
-    }
-
-    private static func clock(_ ms: Int32) -> String {
-        let total = Int(max(0, ms)) / 1000
-        return String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
     }
 }

@@ -16,7 +16,8 @@ enum AppConfig {
     /// Time reports sooner than this after a jump can still be from before it.
     static let seekSettleTime: TimeInterval = 0.15
     static let seekToleranceMs: Int32 = 2000
-    static let seekTries = 3
+    static let seekTries = 5
     static let statsInterval: TimeInterval = 1
+    static let tagFileName = "tags.json"
     static let controlsHideDelay: TimeInterval = 4
 }

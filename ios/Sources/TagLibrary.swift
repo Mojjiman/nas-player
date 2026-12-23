@@ -1,0 +1,85 @@
+import Foundation
+
+/// Where a video comes from, without addresses or passwords: those stay in the settings,
+/// so tags survive a new NAS address or API key.
+enum VideoSource: Codable, Hashable {
+    case smb(path: String)
+    case stash(id: String)
+}
+
+struct TimeTag: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var ms: Int32
+    var name: String
+}
+
+struct TaggedVideo: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var source: VideoSource
+    var title: String
+    /// 0 while unknown.
+    var lengthMs: Int32
+    var tags: [TimeTag]
+    var updatedAt: Date
+}
+
+/// All time tags. Plain data, so it can be tested without a phone.
+struct TagLibrary: Codable, Equatable {
+    var version = 1
+    var videos: [TaggedVideo] = []
+
+    var tagCount: Int { videos.reduce(0) { $0 + $1.tags.count } }
+
+    func video(for source: VideoSource) -> TaggedVideo? {
+        videos.first { $0.source == source }
+    }
+
+    /// A tag this close to an existing one is a double tap, not a new moment.
+    static let sameMomentMs: Int32 = 1000
+    static let sameLengthMs: Int32 = 2000
+
+    mutating func add(ms: Int32, to source: VideoSource, title: String, lengthMs: Int32, now: Date = Date()) {
+        let index: Int
+        if let found = videos.firstIndex(where: { $0.source == source }) {
+            index = found
+        } else {
+            videos.append(TaggedVideo(source: source, title: title, lengthMs: lengthMs, tags: [], updatedAt: now))
+            index = videos.count - 1
+        }
+        guard !videos[index].tags.contains(where: { abs($0.ms - ms) < Self.sameMomentMs }) else { return }
+        videos[index].tags.append(TimeTag(ms: ms, name: ""))
+        videos[index].tags.sort { $0.ms < $1.ms }
+        videos[index].updatedAt = now
+        if lengthMs > 0 { videos[index].lengthMs = lengthMs }
+    }
+
+    mutating func rename(_ tagID: UUID, to name: String) {
+        for v in videos.indices {
+            for t in videos[v].tags.indices where videos[v].tags[t].id == tagID {
+                videos[v].tags[t].name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+    }
+
+    mutating func remove(_ tagID: UUID) {
+        for v in videos.indices { videos[v].tags.removeAll { $0.id == tagID } }
+        videos.removeAll { $0.tags.isEmpty }
+    }
+
+    /// Called once the length of an opened video is known. A file that was moved keeps its
+    /// tags: same name and same length means the same recording. Returns whether anything changed.
+    mutating func opened(_ source: VideoSource, title: String, lengthMs: Int32) -> Bool {
+        guard lengthMs > 0 else { return false }
+        if let index = videos.firstIndex(where: { $0.source == source }) {
+            guard videos[index].lengthMs <= 0 else { return false }
+            videos[index].lengthMs = lengthMs
+            return true
+        }
+        guard case .smb = source, let index = videos.firstIndex(where: {
+            guard case .smb = $0.source else { return false }
+            return $0.title == title && $0.lengthMs > 0 && abs($0.lengthMs - lengthMs) <= Self.sameLengthMs
+        }) else { return false }
+        videos[index].source = source
+        return true
+    }
+}

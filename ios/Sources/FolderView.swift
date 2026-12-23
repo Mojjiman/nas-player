@@ -21,7 +21,9 @@ struct FolderView: View {
                     }
                 } else {
                     Button {
-                        play(PlayItem(title: entry.name, url: entry.url, options: settings.smbOptions))
+                        play(PlayItem(
+                            title: entry.name, url: entry.url, options: settings.smbOptions,
+                            source: .smb(path: entry.url.path)))
                     } label: {
                         Label(entry.name, systemImage: "film")
                     }
