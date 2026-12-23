@@ -569,14 +569,22 @@ struct PlayerView: View {
 
     /// The very place of the picture on the screen, so that the video goes on from exactly there.
     private func place(ofMs ms: Int32) -> SeekPlace {
-        guard reader.isUsable, let picture = reader.picture, picture.targetMs == ms else { return SeekPlace(ms: ms) }
+        guard reader.isUsable, let picture = reader.picture, picture.targetMs == ms, isClose(picture) else {
+            return SeekPlace(ms: ms)
+        }
         return SeekPlace(ms: picture.ms, position: picture.position)
+    }
+
+    /// With key frames far apart the picture can be from quite another place. Then the time under the finger
+    /// counts, if VLC can go there; in MPEG-TS it cannot.
+    private func isClose(_ picture: ScrubReader.Picture) -> Bool {
+        picture.position != nil || abs(picture.ms - picture.targetMs) < AppConfig.coverToleranceMs
     }
 
     /// What was seen last during the drag, if it belongs to the place of letting go.
     private func lastPicture(forMs ms: Int32) -> UIView? {
         guard reader.isUsable else { return preview.lastPicture }
-        guard let picture = reader.picture, abs(picture.targetMs - ms) < AppConfig.coverToleranceMs,
+        guard let picture = reader.picture, abs(picture.targetMs - ms) < AppConfig.coverToleranceMs, isClose(picture),
               model.pictureAspect > 0 else { return nil }
         let view = UIImageView(image: picture.image)
         // The pixels of the file may not be square.

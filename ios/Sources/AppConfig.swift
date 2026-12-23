@@ -143,6 +143,11 @@ enum AppConfig {
     /// Chunks read ahead in the direction of the finger.
     static let scrubAhead = 3
     static let scrubTries = 3
+    /// The list of pictures in an MP4 or MKV file: five hours of it are a few megabytes.
+    static let scrubIndexLimit = 33_554_432
+    static let scrubFrameLimit = 16_777_216
+    /// Parts of the file looked at while searching for that list.
+    static let scrubPartsLimit = 64
     static let scrubFailures = 2
     /// Found this much before or after the wanted time, a picture is looked for again.
     static let scrubEarlyMs: Int32 = 1500

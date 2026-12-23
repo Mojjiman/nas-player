@@ -297,9 +297,9 @@ check(!StallWatch.brokeOff(atShare: 0.99, lengthMs: 36_000_000) && !StallWatch.b
 
 // Four seconds of a test picture each, made with ffmpeg, a key frame every second. In "open" the groups of
 // pictures are open, and the 33 bits of the clock run over after the second one.
-func recording(_ name: String) -> [UInt8] {
-    guard let data = FileManager.default.contents(atPath: "LogicTests/\(name).ts") else {
-        check(false, "\(name).ts가 없다")
+func recording(_ name: String, _ ending: String = "ts") -> [UInt8] {
+    guard let data = FileManager.default.contents(atPath: "LogicTests/\(name).\(ending)") else {
+        check(false, "\(name).\(ending)이 없다")
         return []
     }
     return [UInt8](data)
@@ -363,6 +363,90 @@ for (name, codec, starts) in recordings {
 }
 check(TransportStream.program(in: [UInt8](repeating: 0x47, count: 4_000)) == nil, "TS가 아닌 것")
 check(TransportStream.program(in: []) == nil, "빈 파일")
+// The same pictures in files that list their key frames. The list of the MP4 is at its end, its first picture
+// comes 23 ms late, and it is stored lying on its side.
+func reading(_ bytes: [UInt8]) -> Reading {
+    { offset, count in offset < UInt64(bytes.count) ? Array(bytes[Int(offset)...].prefix(count)) : [] }
+}
+func opened(_ name: String, _ ending: String) -> (index: FrameIndex, read: Reading)? {
+    let bytes = recording(name, ending)
+    guard let format = FrameIndex.Format(fileExtension: ending) else { return nil }
+    do {
+        return (try FrameIndex.read(format, size: UInt64(bytes.count), reading(bytes)), reading(bytes))
+    } catch {
+        check(false, "\(name).\(ending): \(error)")
+        return nil
+    }
+}
+func pictureSize(_ index: FrameIndex, _ frame: FrameIndex.KeyFrame, _ read: @escaping Reading) -> Int? {
+    do {
+        let data = try index.data(of: frame, read)
+        check(ElementaryStream.isKeyFrame(data, index.setup.codec), "키프레임이어야 한다")
+        check(ElementaryStream.parameterSets(data, index.setup.codec) != nil, "매개변수가 있어야 한다")
+        return ElementaryStream.units(data).reduce(0) { $0 + $1.count + 4 }
+    } catch {
+        check(false, "그림을 읽지 못함: \(error)")
+        return nil
+    }
+}
+if let (index, read) = opened("turned", "mp4") {
+    check(index.keyFrames.map(\.ms) == [23, 1023, 2023, 3023], "MP4 시간 \(index.keyFrames.map(\.ms))")
+    check(index.keyFrames.map(\.place) == [
+        .bytes(at: 48, count: 1582), .bytes(at: 6711, count: 1202), .bytes(at: 13964, count: 1505),
+        .bytes(at: 22499, count: 1765),
+    ], "MP4 자리")
+    check(index.quarterTurns == 1 && index.setup.codec == .h264 && index.setup.lengthSize == 4, "MP4 방향과 종류")
+    for frame in index.keyFrames { check((pictureSize(index, frame, read) ?? 0) >= 1202, "MP4 그림") }
+    check([-5, 500, 600, 1023, 99_999].map { index.nearest(to: $0) } == [0, 0, 1, 1, 3], "가까운 키프레임")
+}
+if let (index, read) = opened("hevc", "mkv") {
+    check(index.keyFrames.map(\.ms) == [0, 1000, 2000, 3000], "MKV 시간 \(index.keyFrames.map(\.ms))")
+    check(index.setup.codec == .hevc && index.quarterTurns == 0, "MKV 종류")
+    for frame in index.keyFrames {
+        let size = pictureSize(index, frame, read)
+        guard case .block(let cluster, let offset, let time) = frame.place else {
+            check(false, "MKV 자리")
+            continue
+        }
+        check(offset != nil, "MKV는 묶음 안의 자리도 적는다")
+        // Older files leave it out.
+        let sought = FrameIndex.KeyFrame(ms: frame.ms, place: .block(cluster: cluster, offset: nil, time: time))
+        check(size != nil && pictureSize(index, sought, read) == size, "MKV 묶음 안에서 찾기")
+    }
+}
+// The same film cut out of a longer one: VLC counts from the time of the first cluster.
+do {
+    var later = recording("hevc", "mkv")
+    // Each cluster begins with E7 and the size and value of its time.
+    var clusters: [Int] = []
+    for place in 0..<(later.count - 16) where later[place..<(place + 4)].elementsEqual([0x1F, 0x43, 0xB6, 0x75]) {
+        clusters.append(place)
+    }
+    check(clusters.count == 4, "묶음 넷")
+    if let first = clusters.first, let mark = later[first..<(first + 16)].firstIndex(of: 0xE7), later[mark + 1] == 0x81 {
+        later[mark + 2] = 40
+        let index = try? FrameIndex.read(.matroska, size: UInt64(later.count), reading(later))
+        check(index?.keyFrames.map(\.ms) == [0, 960, 1960, 2960], "첫 묶음의 시간부터 센다")
+    } else {
+        check(false, "묶음 시간의 자리")
+    }
+}
+for (name, ending) in [("turned", "mp4"), ("hevc", "mkv")] {
+    let bytes = recording(name, ending)
+    guard let format = FrameIndex.Format(fileExtension: ending) else { continue }
+    // Cut off or damaged files must end in an error, not in a crash.
+    for size in stride(from: 0, to: bytes.count, by: 997) {
+        let cut = Array(bytes[..<size])
+        _ = try? FrameIndex.read(format, size: UInt64(size), reading(cut))
+        var damaged = bytes
+        for place in stride(from: size % 61, to: bytes.count, by: 211) { damaged[place] ^= 0xFF }
+        if let index = try? FrameIndex.read(format, size: UInt64(bytes.count), reading(damaged)) {
+            for frame in index.keyFrames.prefix(20) { _ = try? index.data(of: frame, reading(damaged)) }
+        }
+    }
+}
+check(FrameIndex.Format(fileExtension: "MOV") == .mp4 && FrameIndex.Format(fileExtension: "avi") == nil, "파일 종류")
+
 let overnight = StreamClock(beginning: (1 << 33) - 90_000)
 check(overnight.ms(90_000) == 2_000, "시계가 한 바퀴 돌아도")
 check(overnight.ms((1 << 33) - 180_000) == 0, "시작보다 앞선 시간")

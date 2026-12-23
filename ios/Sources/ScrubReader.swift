@@ -8,7 +8,8 @@ final class ScrubReader: ObservableObject {
         let targetMs: Int32
         /// Where the picture really is, as time and as share of the file.
         let ms: Int32
-        let position: Double
+        /// Only for MPEG-TS; in the other files VLC finds the place by its time.
+        var position: Double?
     }
 
     /// Stays until the next drag.
@@ -41,9 +42,11 @@ final class ScrubReader: ObservableObject {
     }
 
     func use(_ item: PlayItem) {
-        guard AppConfig.transportStreamExtensions.contains(item.url.pathExtension.lowercased()),
+        let ending = item.url.pathExtension.lowercased()
+        let format = FrameIndex.Format(fileExtension: ending)
+        guard format != nil || AppConfig.transportStreamExtensions.contains(ending),
               let file = ShareFile(item) else { return }
-        worker = ScrubWorker(file, shown: { [weak self] picture, wish, bytes in
+        worker = ScrubWorker(file, format, shown: { [weak self] picture, wish, bytes in
             DispatchQueue.main.async { self?.arrived(picture, wish, bytes) }
         }, gaveUp: { [weak self] in
             DispatchQueue.main.async { self?.isUsable = false }
@@ -130,20 +133,27 @@ final class ScrubWorker {
     // Only used on the queue.
     private let file: ShareFile
     private let decoder = FrameDecoder()
+    /// nil for MPEG-TS, which has no list of its key frames.
+    private let format: FrameIndex.Format?
+    private var index: FrameIndex?
     private var program: TransportStream.Program?
     private var clock: StreamClock?
     /// Becomes more exact with every picture found.
     private var map: TimeMap?
     private var clockIsUseless = false
     private var chunks = Shelf<UInt64, [UInt8]>(limit: AppConfig.scrubChunksMemory)
-    /// By where they begin in the file.
+    /// By where they begin in the file, or by their number in the list.
     private var scenes = Shelf<UInt64, Scene>(limit: AppConfig.scrubPicturesMemory)
     private var failures = 0
     private var lastTargetMs: Int32?
     private var hasGivenUp = false
 
-    init(_ file: ShareFile, shown: @escaping (ScrubReader.Picture, Wish, Int) -> Void, gaveUp: @escaping () -> Void) {
+    init(
+        _ file: ShareFile, _ format: FrameIndex.Format?, shown: @escaping (ScrubReader.Picture, Wish, Int) -> Void,
+        gaveUp: @escaping () -> Void
+    ) {
         self.file = file
+        self.format = format
         self.shown = shown
         self.gaveUp = gaveUp
     }
@@ -192,6 +202,9 @@ final class ScrubWorker {
         case let error as Failure:
             reason = error.reason
             isFinal = isFinal || error.isFinal
+        case let error as FrameIndex.Failure:
+            reason = error.reason
+            isFinal = isFinal || error.isFinal
         case let error as ShareFile.Failure: reason = "NAS \(error.step) \(error.code)"
         case let error as FrameDecoder.Failure: reason = "\(error.step) \(error.code)"
         default: reason = error.localizedDescription
@@ -221,6 +234,7 @@ final class ScrubWorker {
     private func picture(for wish: Wish) throws -> ScrubReader.Picture {
         // The size is needed before anything can be found.
         try file.open()
+        if let format { return try listedPicture(for: wish, format) }
         try prepare()
         guard let clock else { throw Failure(reason: "시간이 없음", isFinal: true) }
         var map = clockIsUseless ? wish.map : self.map ?? wish.map
@@ -253,6 +267,42 @@ final class ScrubWorker {
                 image: scene.image, targetMs: wish.targetMs, ms: clockIsUseless ? wish.targetMs : scene.ms,
                 position: max(0, Double(start) - margin) / size)
         }
+    }
+
+    /// The nearest key frame in the list of an MP4 or MKV file.
+    private func listedPicture(for wish: Wish, _ format: FrameIndex.Format) throws -> ScrubReader.Picture {
+        // Read past the chunks: the list would push the pictures out of them.
+        let index = try self.index ?? FrameIndex.read(format, size: file.size) { try file.read(at: $0, count: $1) }
+        self.index = index
+        let number = index.nearest(to: wish.targetMs)
+        let frame = index.keyFrames[number]
+        if let known = scenes.value(UInt64(number)) {
+            return ScrubReader.Picture(image: known.image, targetMs: wish.targetMs, ms: known.ms)
+        }
+        let pixels = try decoder.picture(try index.data(of: frame, bytes), index.setup.codec)
+        let turns: [UIImage.Orientation] = [.up, .right, .down, .left]
+        let scene = Scene(image: UIImage(cgImage: pixels, scale: 1, orientation: turns[index.quarterTurns]), ms: frame.ms)
+        scenes.put(scene, size: pixels.bytesPerRow * pixels.height, for: UInt64(number))
+        return ScrubReader.Picture(image: scene.image, targetMs: wish.targetMs, ms: scene.ms)
+    }
+
+    /// Any part of the file, by way of the chunks kept.
+    private func bytes(at offset: UInt64, count: Int) throws -> [UInt8] {
+        guard offset < file.size else { return [] }
+        let size = UInt64(AppConfig.scrubChunk)
+        let end = offset + min(UInt64(count), file.size - offset)
+        var found: [UInt8] = []
+        found.reserveCapacity(Int(end - offset))
+        var place = offset
+        while place < end {
+            let chunk = try self.chunk(place / size)
+            let from = Int(place % size)
+            let part = min(chunk.count - from, Int(end - place))
+            guard part > 0 else { break }
+            found += chunk[from..<(from + part)]
+            place += UInt64(part)
+        }
+        return found
     }
 
     private func scene(_ start: UInt64, _ frame: TransportStream.KeyFrame, _ ms: Int32) throws -> Scene {
@@ -301,7 +351,17 @@ final class ScrubWorker {
 
     /// The finger most likely goes on as before. Stops at once for a new wish.
     private func readAhead(of targetMs: Int32) throws {
-        guard let map, let last = lastTargetMs, last != targetMs else { return }
+        guard let last = lastTargetMs, last != targetMs else { return }
+        if let index {
+            let here = index.nearest(to: targetMs)
+            for step in 1...AppConfig.scrubAhead {
+                let next = targetMs > last ? here + step : here - step
+                guard !wishes.hasNext, index.keyFrames.indices.contains(next) else { return }
+                if !scenes.contains(UInt64(next)) { _ = try index.data(of: index.keyFrames[next], bytes) }
+            }
+            return
+        }
+        guard let map else { return }
         let chunk = UInt64(AppConfig.scrubChunk)
         let here = UInt64(map.position(forMs: targetMs) * Double(file.size)) / chunk
         for step in 1...UInt64(AppConfig.scrubAhead) {
