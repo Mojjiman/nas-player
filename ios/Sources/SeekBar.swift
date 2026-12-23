@@ -21,7 +21,7 @@ struct SeekBar: View {
             let width = area.size.width
             let height = isScrubbing ? AppConfig.seekBarDragHeight : AppConfig.seekBarHeight
             ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.28))
+                Capsule().fill(.white.opacity(0.4))
                 Capsule().fill(.white).frame(width: max(height, width * share))
             }
             .frame(height: height)
@@ -35,7 +35,7 @@ struct SeekBar: View {
                 .opacity(lengthMs > 0 ? 1 : 0)
             }
             .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
+            .contentShape(Rectangle().inset(by: -AppConfig.barReach))
             .gesture(drag(width: width), isEnabled: lengthMs > 0)
             .animation(reducesMotion ? nil : .snappy(duration: 0.2), value: isScrubbing)
         }
@@ -48,14 +48,19 @@ struct SeekBar: View {
                 ended(false)
             }
         }
-        .accessibilityElement()
-        .accessibilityLabel("재생 위치")
-        .accessibilityValue(Clock.text(Int32(ms)))
-        .accessibilityAdjustableAction { direction in
-            guard lengthMs > 0 else { return }
-            scrub(ms + (direction == .increment ? 1 : -1) * AppConfig.seekBarStepMs)
-            ended(true)
+        // With an adjustable action instead, the value was read as "NaN".
+        .accessibilityRepresentation {
+            Slider(value: Binding(get: { lengthMs > 0 ? min(ms, lengthMs) : 0 }, set: step), in: 0...max(1, lengthMs))
+                .accessibilityLabel("재생 위치")
+                .accessibilityValue(Clock.text(Int32(ms)))
         }
+    }
+
+    /// A slider would go a tenth of the video at a time, far too much for hours of it.
+    private func step(towards target: Double) {
+        guard lengthMs > 0, target != ms else { return }
+        scrub(ms + (target > ms ? 1 : -1) * AppConfig.seekBarStepMs)
+        ended(true)
     }
 
     private func drag(width: CGFloat) -> some Gesture {

@@ -84,6 +84,9 @@ enum AppConfig {
     /// Letting go this close to the fitting or the filling size snaps to it.
     static let zoomSnap: CGFloat = 0.1
 
+    /// The bar's glass is slimmer than the 44 points a finger needs; this much more can be touched on each side.
+    static let barHeight: CGFloat = 34
+    static let barReach: CGFloat = 5
     static let seekBarHeight: CGFloat = 4
     static let seekBarDragHeight: CGFloat = 9
     /// A drag that starts this close to the position moves it from where it is.

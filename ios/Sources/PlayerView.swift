@@ -493,19 +493,26 @@ struct PlayerView: View {
                 scrub: scrub, ended: endScrubbing)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.bottomSpace)) } action: { track = $0 }
             Button { act { showsRemaining.toggle() } } label: {
-                Text(lengthText(atMs: Int32(ms))).fixedSize().frame(maxHeight: .infinity).contentShape(.rect)
+                Text(lengthText(atMs: Int32(ms)))
+                    .fixedSize()
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle().inset(by: -AppConfig.barReach))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(showsRemaining ? "남은 시간" : "전체 길이")
             .accessibilityValue(lengthText(atMs: Int32(ms)))
         }
         .font(.footnote.weight(.medium).monospacedDigit())
+        .foregroundStyle(.white)
         .padding(.horizontal, 16)
-        .frame(height: 44)
-        .background { Color.clear.glassEffect(.regular, in: .capsule).padding(.vertical, 5) }
+        .frame(height: AppConfig.barHeight)
+        // On the row itself: with glass in its background the texts came out dark. Tinted, because thin white
+        // lines get lost over a bright scene.
+        .glassEffect(.regular.tint(.black.opacity(0.35)), in: .capsule)
         // The gaps around the line belong to the bar, not to the picture behind it.
-        .contentShape(.rect)
+        .contentShape(Rectangle().inset(by: -AppConfig.barReach))
         .onTapGesture { scheduleHide() }
+        .padding(.vertical, AppConfig.barReach)
     }
 
     private func lengthText(atMs ms: Int32) -> String {
