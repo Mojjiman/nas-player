@@ -59,6 +59,9 @@ struct PlayerView: View {
     @State private var skips: SkipSeries?
     /// A finger rests on the picture and the video runs faster.
     @State private var isHurrying = false
+    /// The scale is shown while two fingers change it and a moment longer.
+    @State private var showsZoom = false
+    @State private var isPinching = false
     @State private var swipe: SwipeSeek?
     @State private var swipeHold: Task<Void, Never>?
     /// Runs while the finger rests during a drag.
@@ -166,6 +169,12 @@ struct PlayerView: View {
             }
             .animation(.snappy, value: skips == nil)
             .animation(.snappy, value: isHurrying)
+            .animation(.snappy, value: showsZoom)
+            .task(id: isPinching) {
+                guard !isPinching, showsZoom else { return }
+                try? await Task.sleep(for: .seconds(AppConfig.zoomNoteTime))
+                if !Task.isCancelled { showsZoom = false }
+            }
             .task(id: skips) {
                 guard skips != nil else { return }
                 try? await Task.sleep(for: .seconds(AppConfig.tapSeriesGap))
@@ -358,9 +367,12 @@ struct PlayerView: View {
             tappedAgain: { skip(isForward: skips?.isForward) },
             held: hold,
             pinched: { factor, middle, moved in
+                isPinching = true
+                showsZoom = true
                 zoom = pictureFrame.pinched(zoom, by: factor, at: middle, moved: moved)
             },
             pinchEnded: {
+                isPinching = false
                 let snapped = pictureFrame.snapped(zoom)
                 withAnimation { zoom = snapped }
                 fills = !snapped.isFit && snapped.scale == pictureFrame.fillScale
@@ -552,6 +564,13 @@ struct PlayerView: View {
                 .frame(maxWidth: .infinity, alignment: skips.isForward ? .trailing : .leading)
                 .padding(.horizontal, 48)
                 .accessibilityLabel("\(skips.seconds)초 \(skips.isForward ? "앞으로" : "뒤로")")
+        }
+        if showsZoom, !isHurrying {
+            Label("\(Double(zoom.scale).formatted(.number.precision(.fractionLength(1))))배", systemImage: "magnifyingglass")
+                .font(.headline.monospacedDigit())
+                .touchNote()
+                .frame(maxHeight: .infinity, alignment: .top)
+                .padding(.top, showControls ? 68 : 16)
         }
         if isHurrying {
             Label(PlaybackSettings.rateText(playback.holdRate), systemImage: "forward.fill")

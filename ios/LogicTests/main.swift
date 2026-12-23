@@ -23,11 +23,15 @@ check(near(tall.fitted.width, 402) && tall.fillScale > 3, "세로 화면")
 check(PictureFrame(screen: CGSize(width: 402, height: 874), aspect: 0).fillScale == 1, "비율을 모를 때")
 
 let middle = CGPoint(x: 437, y: 201)
-check(wide.pinched(PictureZoom(), by: 2, at: middle, moved: .zero) == PictureZoom(scale: 2), "가운데 확대")
 let corner = CGPoint(x: 537, y: 251)
+check(wide.pinched(PictureZoom(), by: 2, at: middle, moved: .zero) == PictureZoom(scale: 2), "가운데 확대")
 let zoomed = wide.pinched(PictureZoom(), by: 2, at: corner, moved: .zero)
 check(near(zoomed.offset.width, -100) && near(zoomed.offset.height, -50), "손가락 자리가 그대로 있다")
-check(wide.pinched(PictureZoom(), by: 100, at: middle, moved: .zero).scale == AppConfig.maxZoom, "최대 배율")
+check(wide.pinched(PictureZoom(), by: 1_000, at: middle, moved: .zero).scale == AppConfig.maxZoom, "최대 배율")
+var deep = PictureZoom()
+for _ in 1...10 { deep = wide.pinched(deep, by: 1.5, at: corner, moved: .zero) }
+// The spot under the fingers, measured in the picture itself.
+check(abs((corner.x - 437 - deep.offset.width) / deep.scale - 100) < 0.01, "크게 확대해도 손가락 자리가 그대로 있다")
 check(wide.clamped(PictureZoom(scale: 2, offset: CGSize(width: 9999, height: 0))).offset.width < 400, "가장자리")
 check(wide.snapped(PictureZoom(scale: 1.05)).isFit, "맞춤으로 붙기")
 check(wide.snapped(PictureZoom(scale: wide.fillScale * 1.05)).scale == wide.fillScale, "채우기로 붙기")

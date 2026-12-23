@@ -99,7 +99,10 @@ enum AppConfig {
     static let turnDelay: TimeInterval = 0.25
     static let turnTries = 6
 
-    static let maxZoom: CGFloat = 6
+    /// Practically without a limit: there a full HD picture shows about 20 of its pixels side by side.
+    static let maxZoom: CGFloat = 100
+    /// How long the scale stays on the screen after pinching.
+    static let zoomNoteTime: TimeInterval = 0.8
     /// Letting go this close to the fitting or the filling size snaps to it.
     static let zoomSnap: CGFloat = 0.1
 
