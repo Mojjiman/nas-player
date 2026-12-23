@@ -7,6 +7,8 @@ import UIKit
 final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     /// Stays true between drags: the last picture is better than none.
     @Published private(set) var hasPicture = false
+    /// Opening it again did not help; the next drag tries once more.
+    @Published private(set) var hasGivenUp = false
 
     /// VLC needs a size from the start, also before the first drag shows this view.
     let surface = UIView(frame: CGRect(
@@ -24,6 +26,15 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     /// The time at which the stream broke off; opening it again there would only repeat that.
     private var brokenMs: Int32?
     private var report = Report()
+    private var openedAt = Date()
+    /// Since when a picture has been due. nil while there is nothing to wait for.
+    private var waitingSince: Date?
+    /// During this drag or this warm-up.
+    private var reopens = 0
+    /// The last drag ended while a picture was overdue.
+    private var isSuspect = false
+    /// Stays on for the rest of the video once hardware decoding got stuck.
+    private var usesSoftware = false
 
     private struct Jump {
         let targetMs: Int32
@@ -36,6 +47,9 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         /// nil until VLC reports a time from the new place: pictures up to then are from the old one.
         var shownBefore: Int32?
         var hasShown = false
+        /// VLC's counts when the jump was sent.
+        var decodedBefore: Int32 = 0
+        var lostBefore: Int32 = 0
     }
 
     /// One log line per drag, to see on the phone where the time goes.
@@ -45,10 +59,11 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         var pictureAfter: TimeInterval?
         var jumps = 0
         var pictures = 0
+        var reopens = 0
 
         var text: String {
             func seconds(_ value: TimeInterval?) -> String { value.map { String(format: "%.1f초", $0) } ?? "없음" }
-            return "미리보기: 열림 \(seconds(openAfter)), 첫 그림 \(seconds(pictureAfter)), 이동 \(jumps)번, 그림 \(pictures)번"
+            return "미리보기: 열림 \(seconds(openAfter)), 첫 그림 \(seconds(pictureAfter)), 이동 \(jumps)번, 그림 \(pictures)번, 다시 열기 \(reopens)번"
         }
     }
 
@@ -58,14 +73,14 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         self.item = item
         self.map = map
         targetMs = ms
-        jump = nil
-        brokenMs = nil
-        startTimer()
+        beginAnew()
     }
 
     /// The main video needs the network, or nobody is about to drag.
     func rest() {
         guard !isDragging else { return }
+        if let since = waitingSince, Date().timeIntervalSince(since) > AppConfig.previewPatience { isSuspect = true }
+        waitingSince = nil
         stopTimer()
         if player?.isPlaying == true { player?.pause() }
     }
@@ -74,10 +89,21 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         self.item = item
         self.map = map
         isDragging = true
+        report = Report()
+        beginAnew()
+        if isOpen { report.openAfter = 0 }
+    }
+
+    private func beginAnew() {
         jump = nil
         brokenMs = nil
-        report = Report()
-        if isOpen { report.openAfter = 0 }
+        waitingSince = nil
+        reopens = 0
+        hasGivenUp = false
+        if isSuspect, player != nil {
+            AppLog.shared.add("그림이 없던 미리보기를 바꿈: \(condition)")
+            replace()
+        }
         startTimer()
     }
 
@@ -99,6 +125,7 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
 
     func end() {
         guard isDragging else { return }
+        report.reopens = reopens
         AppLog.shared.add(report.text)
         isDragging = false
         rest()
@@ -114,16 +141,66 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     func stop() {
         isDragging = false
         stopTimer()
-        close()
+        if isSuspect { replace() } else { close() }
     }
 
     private func close() {
         player?.delegate = nil
         player?.stop()
         player?.drawable = nil
+        forgetPlayer()
+    }
+
+    private func forgetPlayer() {
         player = nil
+        jump = nil
+        waitingSince = nil
+        isSuspect = false
         isOpen = false
         hasPicture = false
+    }
+
+    /// For a player that is stuck: the next `tick` opens a new one.
+    private func replace() {
+        if let stuck = player {
+            stuck.delegate = nil
+            // Waiting here for a stuck decoder would freeze the app.
+            DispatchQueue.global(qos: .utility).async {
+                stuck.stop()
+                DispatchQueue.main.async { stuck.drawable = nil }
+            }
+        }
+        forgetPlayer()
+        usesSoftware = true
+    }
+
+    private func isStuck(at now: Date) -> Bool {
+        guard isOpen else { return now.timeIntervalSince(openedAt) > AppConfig.previewOpenTimeout }
+        guard let jump, let since = waitingSince else { return false }
+        return now.timeIntervalSince(since) > AppConfig.previewStuckMovingTime
+            || (jump.targetMs == targetMs && now.timeIntervalSince(jump.sentAt) > AppConfig.previewStuckTime)
+    }
+
+    private func recover() {
+        AppLog.shared.add("미리보기가 멈춤 (\(reopens + 1)번째): \(condition)")
+        replace()
+        if reopens < AppConfig.previewReopens { reopens += 1 } else { hasGivenUp = true }
+    }
+
+    /// What the log needs to tell one kind of hang from another.
+    private var condition: String {
+        guard let player else { return "플레이어 없음" }
+        let counts = player.media?.statistics
+        let parts: [String] = [
+            "\(PlayerModel.name(of: player.state)), 재생 중 \(player.isPlaying), 열림 \(isOpen)",
+            "시간 \(player.time.intValue / 1000)초, 목표 \(targetMs / 1000)초",
+            String(format: "위치 %.4f", player.position),
+            "디코드 \(counts?.decodedVideo ?? 0), 표시 \(counts?.displayedPictures ?? 0)",
+            "버림 \(counts?.lostPictures ?? 0)",
+            "화면에 붙음 \(surface.window != nil) \(Int(surface.bounds.width))×\(Int(surface.bounds.height))",
+            usesSoftware ? "소프트웨어 디코딩" : "하드웨어 디코딩",
+        ]
+        return parts.joined(separator: ", ")
     }
 
     private func open() {
@@ -135,24 +212,28 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         media.addOptions(["network-caching": AppConfig.previewCachingMilliseconds])
         media.addOption(":no-audio")
         media.addOption(":no-spu")
+        if usesSoftware { AppConfig.previewSoftwareOptions.forEach { media.addOption($0) } }
         let next = VLCMediaPlayer()
         next.drawable = surface
         next.delegate = self
         next.media = media
         player = next
         jump = nil
+        openedAt = Date()
         next.play()
     }
 
     /// Runs several times a second during a drag. A moving finger gets the next jump only when the
     /// current one has shown its picture: jumping sooner would drop every picture before it appears.
     private func tick() {
+        guard !hasGivenUp else { return }
         guard let player else {
             if brokenMs != targetMs { open() }
             return
         }
-        guard isOpen, let map else { return }
         if jump != nil { countPictures() }
+        if isStuck(at: Date()) { return recover() }
+        guard isOpen, let map else { return }
         if let jump {
             let waited = Date().timeIntervalSince(jump.sentAt)
             if !isDragging, jump.hasShown || waited > AppConfig.previewWarmTimeout { return rest() }
@@ -162,8 +243,11 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             }
             guard jump.hasShown || waited > AppConfig.previewPatience else { return }
         }
+        let counts = player.media?.statistics
         jump = Jump(
-            targetMs: targetMs, fromMs: player.time.intValue, position: Self.safe(map.position(forMs: targetMs)))
+            targetMs: targetMs, fromMs: player.time.intValue, position: Self.safe(map.position(forMs: targetMs)),
+            decodedBefore: counts?.decodedVideo ?? 0, lostBefore: counts?.lostPictures ?? 0)
+        if waitingSince == nil { waitingSince = Date() }
         report.jumps += 1
         send()
     }
@@ -172,9 +256,13 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         guard var jump, !jump.hasShown,
               Date().timeIntervalSince(jump.sentAt) > AppConfig.previewCountDelay else { return }
         if let before = jump.shownBefore {
-            guard displayed > before else { return }
+            let isAtTarget = hasBeenAtTarget(jump)
+            // Better the picture that is there than a spinner. Without decoded pictures it stays overdue.
+            if isAtTarget { hasPicture = true }
+            guard displayed > before || (isAtTarget && isDecoding(since: jump)) else { return }
             jump.hasShown = true
             hasPicture = true
+            waitingSince = nil
             report.pictures += 1
             if report.pictureAfter == nil { report.pictureAfter = Date().timeIntervalSince(report.beganAt) }
         } else if hasLeft(jump) {
@@ -183,6 +271,19 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             return
         }
         self.jump = jump
+    }
+
+    private func hasBeenAtTarget(_ jump: Jump) -> Bool {
+        guard let player, player.isPlaying else { return false }
+        let waited = Date().timeIntervalSince(jump.sentAt)
+        let offBy = abs(Int(player.time.intValue) - Int(jump.targetMs))
+        return waited > AppConfig.previewLandedTime
+            && offBy < Int(AppConfig.seekToleranceMs) + Int(waited * 1000)
+    }
+
+    private func isDecoding(since jump: Jump) -> Bool {
+        guard let counts = player?.media?.statistics else { return false }
+        return counts.decodedVideo - jump.decodedBefore > max(0, counts.lostPictures - jump.lostBefore)
     }
 
     private func hasLeft(_ jump: Jump) -> Bool {

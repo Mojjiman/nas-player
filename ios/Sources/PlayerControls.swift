@@ -100,7 +100,7 @@ struct SeekPreview: View {
                     if !preview.hasPicture {
                         Color.black
                         if let placeholder { Image(uiImage: placeholder).resizable().scaledToFill().opacity(0.4) }
-                        ProgressView()
+                        if !preview.hasGivenUp { ProgressView() }
                     }
                 }
                 .clipShape(.rect(cornerRadius: 12))

@@ -58,6 +58,19 @@ enum AppConfig {
     /// A jump shorter than this cannot be told from normal playback by the time VLC reports.
     static let previewShortJumpMs: Int32 = 5000
     static let previewWarmTimeout: TimeInterval = 5
+    /// VLC can stop delivering pictures without reporting an error. After this long without one the
+    /// preview is opened again: for a resting finger, for a moving one, and for a player that never started.
+    static let previewStuckTime: TimeInterval = 2.5
+    static let previewStuckMovingTime: TimeInterval = 4
+    static let previewOpenTimeout: TimeInterval = 4
+    static let previewReopens = 3
+    /// Playing at the right place for this long counts as showing it, whatever VLC's counter says.
+    static let previewLandedTime: TimeInterval = 0.7
+    /// Software decoding, in case two hardware decoders at once get in each other's way. Leaving out
+    /// deblocking and the pictures no other one needs keeps it cheap.
+    static let previewSoftwareOptions = [
+        ":codec=avcodec,none", ":avcodec-hw=none", ":avcodec-skiploopfilter=3", ":avcodec-skip-frame=1",
+    ]
     /// With the controls hidden for this long the preview gives its connection back.
     static let previewIdleTime: TimeInterval = 60
     /// A knob that rests this long gets a still picture.

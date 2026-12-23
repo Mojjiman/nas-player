@@ -81,6 +81,11 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     // Order of VLCMediaPlayerState.
     private static let stateNames = ["정지", "여는 중", "버퍼링", "끝", "오류", "재생", "일시정지", "트랙 추가"]
 
+    static func name(of state: VLCMediaPlayerState) -> String {
+        let raw = state.rawValue
+        return stateNames.indices.contains(raw) ? stateNames[raw] : "상태 \(raw)"
+    }
+
     var pictureAspect: CGFloat { shape.aspect ?? fileAspect }
     /// False while the position is not yet the user's: the video has to reach the place to start from first.
     var isAtUserPosition: Bool { startMs == nil && positionMs > 0 }
@@ -246,8 +251,7 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     }
 
     private func refresh(logState: Bool) {
-        let raw = player.state.rawValue
-        let name = Self.stateNames.indices.contains(raw) ? Self.stateNames[raw] : "상태 \(raw)"
+        let name = Self.name(of: player.state)
         if logState, name != stateText { AppLog.shared.add("상태: \(name)") }
         stateText = name
         isPlaying = player.isPlaying
