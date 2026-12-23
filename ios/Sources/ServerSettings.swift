@@ -47,7 +47,7 @@ final class ServerSettings: ObservableObject {
         }
         nas = NASSetup.migrated(
             address: defaults.string(forKey: Key.oldAddress) ?? "", user: defaults.string(forKey: Key.oldUser) ?? "")
-        guard !nas.folders.isEmpty else { return }
+        guard !nas.servers.isEmpty else { return }
         store(nas)
         AppLog.shared.add("NAS 주소를 새 목록으로 옮겼습니다.")
     }
@@ -69,40 +69,55 @@ final class ServerSettings: ObservableObject {
         }
     }
 
-    // MARK: NAS folders
+    // MARK: NAS
 
-    /// Adds a folder, or changes the one with this id. False when it could not be saved; `error` says why.
-    func saveFolder(_ id: UUID?, name: String, address: SMBAddress, user: String, password: String) -> Bool {
+    /// Adds a server, or changes the one with this id. nil when it could not be saved; `error` says why.
+    func saveServer(_ id: String?, host: String, user: String, password: String) -> String? {
         error = nil
         var next = nas
-        let serverID = next.save(id, name: name, address: address, user: user)
+        let serverID = next.saveServer(id, host: host, user: user)
         do {
             try KeychainStore.save(password, for: .smbPassword(serverID: serverID))
         } catch {
             report("설정 저장 실패: \(error.localizedDescription)")
-            return false
+            return nil
         }
-        guard store(next) else { return false }
+        guard store(next) else { return nil }
         passwords[serverID] = password
-        forgetUnusedPasswords()
-        return true
+        return serverID
+    }
+
+    func removeServer(_ id: String) {
+        var next = nas
+        next.removeServer(id)
+        if store(next) { forgetUnusedPasswords() }
+    }
+
+    func addFolders(_ paths: [String], serverID: String) -> Bool {
+        error = nil
+        var next = nas
+        for path in paths { next.addFolder(name: "", path: path, serverID: serverID) }
+        return store(next)
+    }
+
+    func changeFolder(_ id: UUID, name: String, path: String) -> Bool {
+        error = nil
+        var next = nas
+        next.changeFolder(id, name: name, path: path)
+        return store(next)
     }
 
     /// Puts a folder that is already being browsed into the list.
     func pin(_ folder: FolderEntry) {
-        guard let server = nas.server(folder.serverID) else { return }
         var next = nas
-        var address = SMBAddress(server.host)
-        address?.path = folder.url.path
-        guard let address else { return }
-        _ = next.save(nil, name: folder.name, address: address, user: server.user)
+        next.addFolder(name: folder.name, path: folder.url.path, serverID: folder.serverID)
         store(next)
     }
 
     func removeFolder(_ id: UUID) {
         var next = nas
-        next.remove(id)
-        if store(next) { forgetUnusedPasswords() }
+        next.removeFolder(id)
+        store(next)
     }
 
     func moveFolders(from old: IndexSet, to new: Int) {
@@ -131,7 +146,7 @@ final class ServerSettings: ObservableObject {
         }
     }
 
-    private func url(path: String, serverID: String) -> URL? {
+    func url(path: String, serverID: String) -> URL? {
         guard let server = nas.server(serverID), !server.isRemoved else { return nil }
         var address = SMBAddress(server.host)
         address?.path = path

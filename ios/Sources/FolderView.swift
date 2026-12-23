@@ -12,6 +12,8 @@ struct SourcesView: View {
     @State private var removing: NASFolder?
     @State private var width: CGFloat = 0
 
+    private var hasNAS: Bool { !settings.nas.connected.isEmpty }
+
     /// A page with a single card would only be in the way.
     private var onlyFolder: FolderEntry? {
         guard settings.nas.folders.count == 1, settings.stashRoot == nil else { return nil }
@@ -29,7 +31,7 @@ struct SourcesView: View {
         .toolbar {
             Button("NAS 폴더 추가", systemImage: "plus") { isAdding = true }
         }
-        .sheet(isPresented: $isAdding) { NASFolderForm(folder: nil) }
+        .sheet(isPresented: $isAdding) { NASFolderSheet() }
     }
 
     private var cards: some View {
@@ -52,11 +54,11 @@ struct SourcesView: View {
         .overlay {
             if settings.hasNoSource {
                 ContentUnavailableView {
-                    Label("연결된 서버가 없습니다", systemImage: "externaldrive.badge.questionmark")
+                    Label(hasNAS ? "고른 폴더가 없습니다" : "연결된 서버가 없습니다", systemImage: "externaldrive.badge.questionmark")
                 } description: {
-                    Text("NAS 폴더를 추가하거나 설정에서 Stash 주소를 넣으세요.")
+                    Text(hasNAS ? "NAS에서 볼 폴더를 고르세요." : "NAS에 접속하거나 설정에서 Stash 주소를 넣으세요.")
                 } actions: {
-                    Button("NAS 폴더 추가") { isAdding = true }.buttonStyle(.glassProminent)
+                    Button(hasNAS ? "폴더 고르기" : "NAS 접속") { isAdding = true }.buttonStyle(.glassProminent)
                 }
             }
         }

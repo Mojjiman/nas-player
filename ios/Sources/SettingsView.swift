@@ -1,18 +1,38 @@
 import SwiftUI
 
 struct SettingsView: View {
+    @EnvironmentObject private var settings: ServerSettings
     @EnvironmentObject private var playback: PlaybackSettings
     @EnvironmentObject private var watched: HistoryStore
     @EnvironmentObject private var thumbnails: ThumbnailStore
+    @State private var isConnecting = false
     @State private var confirmsHistory = false
     @State private var confirmsThumbnails = false
 
     var body: some View {
         Form {
-            Section("연결") {
-                NavigationLink { ServerSettingsView() } label: {
-                    Label("NAS 폴더 · Stash", systemImage: "externaldrive.connected.to.line.below")
+            Section {
+                ForEach(settings.nas.connected) { server in
+                    NavigationLink { NASServerView(serverID: server.id) } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(server.host)
+                                Text(summary(server)).font(.caption).foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "externaldrive.connected.to.line.below")
+                        }
+                    }
                 }
+                Button("NAS 접속 추가", systemImage: "plus") { isConnecting = true }
+                if settings.nas.folders.count > 1 {
+                    NavigationLink { FolderOrderView() } label: { Label("폴더 순서", systemImage: "arrow.up.arrow.down") }
+                }
+            } header: {
+                Text("NAS")
+            }
+            Section {
+                NavigationLink { StashSettingsView() } label: { Label("Stash", systemImage: "film.stack") }
             }
             Section {
                 Picker("기본 재생 속도", selection: $playback.rate) {
@@ -58,5 +78,11 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("설정")
+        .sheet(isPresented: $isConnecting) { NASFolderSheet(connects: true) }
+    }
+
+    private func summary(_ server: NASServer) -> String {
+        let folders = "폴더 \(settings.nas.folders(on: server.id).count)개"
+        return server.user.isEmpty ? folders : server.user + " · " + folders
     }
 }

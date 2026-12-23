@@ -41,12 +41,14 @@ struct HomeView: View {
         .tagEditing($editing)
     }
 
+    private var hasNAS: Bool { !settings.nas.connected.isEmpty }
+
     @ViewBuilder private var emptyNote: some View {
         if settings.hasNoSource {
             ContentUnavailableView {
-                Label("연결된 서버가 없습니다", systemImage: "externaldrive.badge.questionmark")
+                Label(hasNAS ? "고른 폴더가 없습니다" : "연결된 서버가 없습니다", systemImage: "externaldrive.badge.questionmark")
             } description: {
-                Text("설정에서 NAS나 Stash 주소를 넣으세요.")
+                Text(hasNAS ? "설정에서 NAS를 눌러 볼 폴더를 추가하세요." : "설정에서 NAS나 Stash에 접속하세요.")
             } actions: {
                 Button("설정 열기", action: openSettings).buttonStyle(.glassProminent)
             }

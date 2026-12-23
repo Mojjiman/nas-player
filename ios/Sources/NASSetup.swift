@@ -8,8 +8,10 @@ struct NASServer: Codable, Identifiable, Equatable {
     let id: String
     var host: String
     var user: String
-    /// Without folders. Kept, so that tags can say what is missing and adding it again revives them.
+    /// Kept, so that tags can say what is missing and adding it again revives them.
     var isRemoved = false
+
+    func isAt(_ host: String) -> Bool { self.host.caseInsensitiveCompare(host) == .orderedSame }
 }
 
 struct NASFolder: Codable, Identifiable, Equatable {
@@ -30,61 +32,64 @@ struct NASSetup: Codable, Equatable {
 
     func server(_ id: String) -> NASServer? { servers.first { $0.id == id } }
 
+    /// The ones in use, with or without folders.
+    var connected: [NASServer] { servers.filter { !$0.isRemoved } }
+
     /// A server in use at this address.
-    func server(host: String) -> NASServer? {
-        servers.first { !$0.isRemoved && $0.host.caseInsensitiveCompare(host) == .orderedSame }
-    }
+    func server(host: String) -> NASServer? { connected.first { $0.isAt(host) } }
+
+    func folders(on serverID: String) -> [NASFolder] { folders.filter { $0.serverID == serverID } }
 
     func contains(path: String, serverID: String) -> Bool {
         folders.contains { $0.serverID == serverID && $0.path == path }
     }
 
-    /// Adds a folder, or changes the one with this id. Returns the server it is on.
-    mutating func save(_ folderID: UUID?, name: String, address: SMBAddress, user: String) -> String {
-        let index = folderID.flatMap { id in folders.firstIndex { $0.id == id } }
-        let serverID = self.serverID(for: address.host, now: index.map { folders[$0].serverID })
-        for s in servers.indices where servers[s].id == serverID {
-            servers[s].host = address.host
-            servers[s].user = user
-            servers[s].isRemoved = false
+    /// Adds a server, or changes the one with this id. Returns its id.
+    mutating func saveServer(_ id: String?, host: String, user: String) -> String {
+        // An address known from before is the same server again, so that its tags come back.
+        let known = id ?? server(host: host)?.id ?? servers.first { $0.isAt(host) }?.id
+        guard let index = servers.firstIndex(where: { $0.id == known }) else {
+            let id = servers.isEmpty ? NASServer.firstID : UUID().uuidString
+            servers.append(NASServer(id: id, host: host, user: user))
+            return id
         }
+        servers[index].host = host
+        servers[index].user = user
+        servers[index].isRemoved = false
+        return servers[index].id
+    }
+
+    /// Takes its folders along.
+    mutating func removeServer(_ id: String) {
+        folders.removeAll { $0.serverID == id }
+        for s in servers.indices where servers[s].id == id { servers[s].isRemoved = true }
+    }
+
+    /// Does nothing for a folder that is already there.
+    mutating func addFolder(name: String, path: String, serverID: String) {
+        guard !contains(path: path, serverID: serverID) else { return }
+        folders.append(NASFolder(name: Self.shownName(name, path), serverID: serverID, path: path))
+    }
+
+    mutating func changeFolder(_ id: UUID, name: String, path: String) {
+        guard let index = folders.firstIndex(where: { $0.id == id }) else { return }
+        folders[index].name = Self.shownName(name, path)
+        folders[index].path = path
+    }
+
+    mutating func removeFolder(_ id: UUID) { folders.removeAll { $0.id == id } }
+
+    private static func shownName(_ name: String, _ path: String) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let shown = trimmed.isEmpty ? address.lastPart : trimmed
-        if let index {
-            folders[index].name = shown
-            folders[index].serverID = serverID
-            folders[index].path = address.path
-        } else if !contains(path: address.path, serverID: serverID) {
-            folders.append(NASFolder(name: shown, serverID: serverID, path: address.path))
-        }
-        markUnused()
-        return serverID
-    }
-
-    mutating func remove(_ folderID: UUID) {
-        folders.removeAll { $0.id == folderID }
-        markUnused()
-    }
-
-    private mutating func serverID(for host: String, now current: String?) -> String {
-        if let known = servers.first(where: { $0.host.caseInsensitiveCompare(host) == .orderedSame }) { return known.id }
-        // A changed address is still the same server.
-        if let current { return current }
-        let id = servers.isEmpty ? NASServer.firstID : UUID().uuidString
-        servers.append(NASServer(id: id, host: host, user: ""))
-        return id
-    }
-
-    private mutating func markUnused() {
-        for s in servers.indices where !folders.contains(where: { $0.serverID == servers[s].id }) {
-            servers[s].isRemoved = true
-        }
+        return trimmed.isEmpty ? path.split(separator: "/").last.map(String.init) ?? path : trimmed
     }
 
     /// From the single address of version 0.2.2 and older.
     static func migrated(address: String, user: String) -> NASSetup {
         var setup = NASSetup()
-        if let address = SMBAddress(address) { _ = setup.save(nil, name: "", address: address, user: user) }
+        guard let address = SMBAddress(address) else { return setup }
+        let id = setup.saveServer(nil, host: address.host, user: user)
+        if address.path != "/" { setup.addFolder(name: "", path: address.path, serverID: id) }
         return setup
     }
 }
