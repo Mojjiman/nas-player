@@ -107,11 +107,20 @@ enum AppConfig {
     static let finishedShare = 0.97
     static let homeRowLimit = 12
 
-    /// The poster beside a recording ("X.ts" has "X.jpg") is three scenes on top of each other. The middle
-    /// one fills a 16:9 card; the cut stays a little inside it, because JPEG bleeds the colour of the gaps.
+    /// The poster beside a recording ("X.ts" has "X.jpg") is three scenes on top of each other. A card shows
+    /// the middle one large and the others beside it. The cuts stay a little inside the scenes, because
+    /// JPEG bleeds the colour of the gaps.
     static let posterSuffix = ".jpg"
     static let posterSize = CGSize(width: 1000, height: 1500)
-    static let posterScene = CGRect(x: 59, y: 504, width: 882, height: 492)
+    static let cardSize = CGSize(width: 840, height: 472)
+    /// The large scene comes first.
+    static let cardScenes = [
+        (crop: CGRect(x: 210, y: 504, width: 580, height: 492), tile: CGRect(x: 0, y: 0, width: 556, height: 472)),
+        (crop: CGRect(x: 207, y: 2, width: 586, height: 492), tile: CGRect(x: 562, y: 0, width: 278, height: 232)),
+        (crop: CGRect(x: 207, y: 1006, width: 586, height: 492), tile: CGRect(x: 562, y: 238, width: 278, height: 234)),
+    ]
+    /// Grey of the gaps in a card, 0 is black.
+    static let cardGapWhite: CGFloat = 0.11
     /// The second choice: these often have a blurred strip on one side.
     static let fanartSuffix = "-fanart.jpg"
     static let quickTasksAtOnce = 3
@@ -133,5 +142,7 @@ enum AppConfig {
     /// Not VLC's default 0.3: only for that value it seeks by time, which fails on MPEG-TS.
     static let thumbnailPosition: Float = 0.2
     static let thumbnailQuality: CGFloat = 0.8
-    static let thumbnailsInMemory = 150
+    static let thumbnailsInMemory = 60
+    /// Changes when pictures are made in another way; those with another ending are deleted.
+    static let thumbnailFileEnding = "-2.jpg"
 }

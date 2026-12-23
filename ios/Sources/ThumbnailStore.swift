@@ -50,6 +50,19 @@ final class ThumbnailStore: ObservableObject {
         memory.countLimit = AppConfig.thumbnailsInMemory
         if let saved: [String: Int32] = read(lengthsURL) { lengths = saved }
         if let saved: [String: FolderPick] = read(folderPicksURL) { folderPicks = saved }
+        removeOutdated()
+    }
+
+    private func removeOutdated() {
+        guard FileManager.default.fileExists(atPath: folder.path) else { return }
+        do {
+            for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            where file.pathExtension == "jpg" && !file.lastPathComponent.hasSuffix(AppConfig.thumbnailFileEnding) {
+                try FileManager.default.removeItem(at: file)
+            }
+        } catch {
+            AppLog.shared.add("예전 썸네일을 지우지 못했습니다: \(error.localizedDescription)")
+        }
     }
 
     private func read<Value: Decodable>(_ url: URL) -> Value? {
@@ -85,8 +98,22 @@ final class ThumbnailStore: ObservableObject {
         return await inTurn(.frame, order, key) { await self.grab(item, key) }
     }
 
-    /// Never asks the server.
-    func storedPicture(for source: VideoSource) async -> UIImage? { await stored(Self.key(source)) }
+    /// One scene instead of a card of three, for places that stand for a single moment.
+    func scene(for item: PlayItem, order: Int = 0) async -> UIImage? {
+        await picture(for: item, order: order).map(Self.mainScene)
+    }
+
+    /// The same, but never asks the server.
+    func storedScene(for source: VideoSource) async -> UIImage? {
+        await stored(Self.key(source)).map(Self.mainScene)
+    }
+
+    private static func mainScene(_ picture: UIImage) -> UIImage {
+        guard let pixels = picture.cgImage,
+              CGSize(width: pixels.width, height: pixels.height) == AppConfig.cardSize,
+              let scene = pixels.cropping(to: AppConfig.cardScenes[0].tile) else { return picture }
+        return UIImage(cgImage: scene)
+    }
 
     /// The picture at a time, for a tag. Not kept here. nil without a known length.
     func frame(of item: PlayItem, atMs ms: Int32, order: Int) async -> UIImage? {
@@ -163,7 +190,7 @@ final class ThumbnailStore: ObservableObject {
         return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    private func fileURL(_ key: String) -> URL { folder.appendingPathComponent(key + ".jpg") }
+    private func fileURL(_ key: String) -> URL { folder.appendingPathComponent(key + AppConfig.thumbnailFileEnding) }
 
     private func stored(_ key: String) async -> UIImage? {
         if let picture = memory.object(forKey: key as NSString) { return picture }
@@ -339,12 +366,16 @@ final class ThumbnailStore: ObservableObject {
     private func copy(_ item: PlayItem, _ key: String) async -> UIImage? {
         let startedAt = Date()
         var kind = "세로 그림"
-        var full = await sidePicture(of: item, suffix: AppConfig.posterSuffix).flatMap(Self.posterScene)
-        if full == nil {
-            kind = "가로 그림"
-            full = await sidePicture(of: item, suffix: AppConfig.fanartSuffix)
+        var made: UIImage?
+        if let poster = await sidePicture(of: item, suffix: AppConfig.posterSuffix) {
+            made = await Task.detached { Self.card(from: poster) }.value
         }
-        guard let full, let picture = await full.shrunk(toWidth: AppConfig.thumbnailSize.width) else { return nil }
+        if made == nil {
+            kind = "가로 그림"
+            made = await sidePicture(of: item, suffix: AppConfig.fanartSuffix)?
+                .shrunk(toWidth: AppConfig.thumbnailSize.width)
+        }
+        guard let picture = made else { return nil }
         store(picture, key)
         stale.remove(key)
         AppLog.shared.add("썸네일(\(kind)) \(Self.seconds(since: startedAt)): \(item.title)")
@@ -379,10 +410,27 @@ final class ThumbnailStore: ObservableObject {
     }
 
     /// nil for a poster of another make, where the scenes could be anywhere.
-    private static func posterScene(_ poster: UIImage) -> UIImage? {
+    private nonisolated static func card(from poster: UIImage) -> UIImage? {
         guard let pixels = poster.cgImage,
               CGSize(width: pixels.width, height: pixels.height) == AppConfig.posterSize else { return nil }
-        return pixels.cropping(to: AppConfig.posterScene).map { UIImage(cgImage: $0) }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: AppConfig.cardSize, format: format).image { context in
+            UIColor(white: AppConfig.cardGapWhite, alpha: 1).setFill()
+            context.fill(CGRect(origin: .zero, size: AppConfig.cardSize))
+            for (crop, tile) in AppConfig.cardScenes {
+                guard let scene = pixels.cropping(to: crop) else { continue }
+                // Filled and clipped: the shapes differ by about one percent.
+                let scale = max(tile.width / crop.width, tile.height / crop.height)
+                let size = CGSize(width: crop.width * scale, height: crop.height * scale)
+                context.cgContext.saveGState()
+                context.clip(to: tile)
+                UIImage(cgImage: scene).draw(in: CGRect(
+                    x: tile.midX - size.width / 2, y: tile.midY - size.height / 2, width: size.width, height: size.height))
+                context.cgContext.restoreGState()
+            }
+        }
     }
 
     private func grab(_ item: PlayItem, _ key: String) async -> UIImage? {

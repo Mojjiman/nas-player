@@ -69,7 +69,18 @@ check(picture("smb://host/a.b/c%20%231.2.mkv") == "smb://host/a.b/c%20%231.2-fan
 check(picture("smb://host/%EA%B0%80/%E1%84%80%E1%85%A1.ts") == "smb://host/%EA%B0%80/%E1%84%80%E1%85%A1-fanart.jpg", "한글 이름은 그대로")
 check(picture("smb://host/a.b/c") == nil, "확장자가 없을 때")
 
-check(CGRect(origin: .zero, size: AppConfig.posterSize).contains(AppConfig.posterScene), "자를 자리는 그림 안")
+let posterArea = CGRect(origin: .zero, size: AppConfig.posterSize)
+let cardArea = CGRect(origin: .zero, size: AppConfig.cardSize)
+check(AppConfig.cardScenes.count == 3, "카드에는 세 장면")
+for (n, scene) in AppConfig.cardScenes.enumerated() {
+    check(posterArea.contains(scene.crop), "자를 자리는 그림 안: \(n)")
+    check(cardArea.contains(scene.tile), "놓을 자리는 카드 안: \(n)")
+    let shapes = (scene.crop.width / scene.crop.height) / (scene.tile.width / scene.tile.height)
+    check(abs(shapes - 1) < 0.02, "모양이 거의 같다: \(n)")
+    for other in AppConfig.cardScenes[(n + 1)...] {
+        check(!scene.tile.intersects(other.tile) && !scene.crop.intersects(other.crop), "겹치지 않는다: \(n)")
+    }
+}
 
 check(NewestFirst.date(in: "방송 20261203_2115.ts") == "20261203211500", "날짜와 시각")
 check(NewestFirst.date(in: "20261203_211530 a.ts") == "20261203211530", "초까지")

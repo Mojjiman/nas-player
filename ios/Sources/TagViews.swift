@@ -57,11 +57,11 @@ struct TagPicture: View {
             return
         }
         guard let item else { return }
-        if picture == nil { picture = await thumbnails.storedPicture(for: item.source) }
+        if picture == nil { picture = await thumbnails.storedScene(for: item.source) }
         if let found = await tagPictures.grab(moment.tag, of: item, with: thumbnails, order: order) {
             picture = found
         } else if picture == nil, !Task.isCancelled {
-            picture = await thumbnails.picture(for: item, order: order)
+            picture = await thumbnails.scene(for: item, order: order)
         }
     }
 }

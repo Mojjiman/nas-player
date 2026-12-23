@@ -130,7 +130,7 @@ struct PlayerView: View {
                 try? await Task.sleep(for: .seconds(AppConfig.previewIdleTime))
                 if !Task.isCancelled { preview.closeIfIdle() }
             }
-            .task { thumbnail = await thumbnails.storedPicture(for: item.source) }
+            .task { thumbnail = await thumbnails.storedScene(for: item.source) }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 preview.closeIfIdle()
             }
