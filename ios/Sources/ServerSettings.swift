@@ -1,0 +1,76 @@
+import Foundation
+
+final class ServerSettings: ObservableObject {
+    private enum Key {
+        static let smbAddress = "smbAddress"
+        static let smbUser = "smbUser"
+        static let stashAddress = "stashAddress"
+    }
+
+    @Published var smbAddress: String
+    @Published var smbUser: String
+    @Published var smbPassword: String
+    @Published var stashAddress: String
+    @Published var stashAPIKey: String
+    @Published var error: String?
+
+    init() {
+        let defaults = UserDefaults.standard
+        smbAddress = defaults.string(forKey: Key.smbAddress) ?? ""
+        smbUser = defaults.string(forKey: Key.smbUser) ?? ""
+        stashAddress = defaults.string(forKey: Key.stashAddress) ?? ""
+        smbPassword = ""
+        stashAPIKey = ""
+        do {
+            smbPassword = try KeychainStore.load(.smbPassword)
+            stashAPIKey = try KeychainStore.load(.stashAPIKey)
+        } catch {
+            self.error = error.localizedDescription
+            AppLog.shared.add("설정 읽기 실패: \(error.localizedDescription)")
+        }
+    }
+
+    func save() {
+        let defaults = UserDefaults.standard
+        defaults.set(smbAddress, forKey: Key.smbAddress)
+        defaults.set(smbUser, forKey: Key.smbUser)
+        defaults.set(stashAddress, forKey: Key.stashAddress)
+        do {
+            try KeychainStore.save(smbPassword, for: .smbPassword)
+            try KeychainStore.save(stashAPIKey, for: .stashAPIKey)
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+            AppLog.shared.add("설정 저장 실패: \(error.localizedDescription)")
+        }
+    }
+
+    /// Accepts "host/share/folder", "smb://host/share" and "\\host\share".
+    var smbRoot: URL? {
+        var text = smbAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\\", with: "/")
+        if text.lowercased().hasPrefix("smb://") { text = String(text.dropFirst(6)) }
+        let parts = text.split(separator: "/").map(String.init)
+        guard let host = parts.first else { return nil }
+        var components = URLComponents()
+        components.scheme = "smb"
+        components.host = host
+        components.path = "/" + parts.dropFirst().joined(separator: "/")
+        return components.url
+    }
+
+    var stashRoot: URL? {
+        let text = stashAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", url.host != nil else { return nil }
+        return url
+    }
+
+    /// Passed as VLC options so the password never becomes part of a URL.
+    var smbOptions: [String: Any] {
+        var options: [String: Any] = [:]
+        if !smbUser.isEmpty { options["smb-user"] = smbUser }
+        if !smbPassword.isEmpty { options["smb-pwd"] = smbPassword }
+        return options
+    }
+}
