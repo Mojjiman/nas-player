@@ -25,6 +25,18 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     private let player = VLCMediaPlayer()
     private var timer: Timer?
     private var lastRead: (bytes: Int32, at: Date)?
+    private var item: PlayItem?
+    /// Only for files without a stated length.
+    private var probe: LengthProbe?
+    private var timeMap: TimeMap?
+    private var pendingSeek: PendingSeek?
+
+    private struct PendingSeek {
+        let targetMs: Int32
+        var position: Double
+        var sentAt = Date()
+        var tries = 1
+    }
 
     // Order of VLCMediaPlayerState.
     private static let stateNames = ["정지", "여는 중", "버퍼링", "끝", "오류", "재생", "일시정지", "트랙 추가"]
@@ -37,6 +49,7 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         } catch {
             AppLog.shared.add("오디오 세션 오류: \(error.localizedDescription)")
         }
+        self.item = item
         surface.backgroundColor = .black
         let media = VLCMedia(url: item.url)
         media.addOptions(item.options)
@@ -55,6 +68,7 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     func stop() {
         timer?.invalidate()
         timer = nil
+        probe?.cancel()
         AppLog.shared.add("재생 끝: \(summary)")
         player.stop()
         player.drawable = nil
@@ -67,8 +81,38 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
 
     func seek(toMs target: Int32) {
         let clamped = max(0, lengthMs > 0 ? min(target, lengthMs) : target)
-        player.time = VLCTime(int: clamped)
         positionMs = clamped
+        if let map = timeMap {
+            pendingSeek = PendingSeek(targetMs: clamped, position: map.position(forMs: clamped))
+            player.position = Float(pendingSeek?.position ?? 0)
+        } else {
+            player.time = VLCTime(int: clamped)
+        }
+    }
+
+    /// The first time VLC reports after a jump is where it really landed.
+    private func checkLanding() {
+        guard var seek = pendingSeek, Date().timeIntervalSince(seek.sentAt) > AppConfig.seekSettleTime else { return }
+        let landed = player.time.intValue
+        timeMap?.add(position: seek.position, ms: landed)
+        if abs(landed - seek.targetMs) > AppConfig.seekToleranceMs, seek.tries < AppConfig.seekTries, let map = timeMap {
+            seek.position = map.position(forMs: seek.targetMs)
+            seek.sentAt = Date()
+            seek.tries += 1
+            pendingSeek = seek
+            player.position = Float(seek.position)
+        } else {
+            AppLog.shared.add("이동: 목표 \(seek.targetMs / 1000)초, 도착 \(landed / 1000)초, \(seek.tries)번")
+            pendingSeek = nil
+        }
+    }
+
+    private func findLengthIfMissing(statedMs: Int32) {
+        guard probe == nil, statedMs <= 0, positionMs >= AppConfig.lengthProbeAfterMs, let item else { return }
+        probe = LengthProbe(item) { [weak self] map in
+            self?.timeMap = map
+            AppLog.shared.add(map.map { "길이를 파일 끝에서 찾음: \($0.lengthMs / 1000)초" } ?? "길이를 찾지 못했습니다.")
+        }
     }
 
     func skip(seconds: Int32) { seek(toMs: positionMs + seconds * 1000) }
@@ -78,7 +122,10 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     }
 
     func mediaPlayerTimeChanged(_ aNotification: Notification) {
-        DispatchQueue.main.async { self.refresh(logState: false) }
+        DispatchQueue.main.async {
+            self.checkLanding()
+            self.refresh(logState: false)
+        }
     }
 
     private func refresh(logState: Bool) {
@@ -87,8 +134,10 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         if logState, name != stateText { AppLog.shared.add("상태: \(name)") }
         stateText = name
         isPlaying = player.isPlaying
-        positionMs = player.time.intValue
-        lengthMs = player.media?.length.intValue ?? 0
+        if pendingSeek == nil { positionMs = player.time.intValue }
+        let statedMs = player.media?.length.intValue ?? 0
+        findLengthIfMissing(statedMs: statedMs)
+        lengthMs = timeMap?.lengthMs ?? statedMs
     }
 
     private func updateStats() {

@@ -95,7 +95,8 @@ struct PlayerView: View {
                 Text(Self.clock(Int32(scrubbing ?? Double(model.positionMs))))
                 Slider(
                     value: Binding(
-                        get: { scrubbing ?? Double(model.positionMs) },
+                        // Without a length the knob would jump to the right end.
+                        get: { model.lengthMs > 0 ? scrubbing ?? Double(model.positionMs) : 0 },
                         set: { scrubbing = $0 }),
                     in: 0...max(1, Double(model.lengthMs))
                 ) { editing in
@@ -107,8 +108,9 @@ struct PlayerView: View {
                         scheduleHide()
                     }
                 }
+                .disabled(model.lengthMs <= 0)
                 .accessibilityLabel("재생 위치")
-                Text(Self.clock(model.lengthMs))
+                Text(model.lengthMs > 0 ? Self.clock(model.lengthMs) : "-:--:--")
             }
             .font(.caption.monospacedDigit())
         }
