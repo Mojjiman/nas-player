@@ -125,6 +125,13 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
 
     func show(ms: Int32) { targetMs = ms }
 
+    /// The picture on the screen, if it is the one of the place asked for last.
+    var lastPicture: UIView? {
+        guard hasPicture, let jump, jump.hasShown,
+              abs(jump.targetMs - targetMs) < AppConfig.coverToleranceMs else { return nil }
+        return surface.snapshotView(afterScreenUpdates: false)
+    }
+
     func end() {
         guard isDragging else { return }
         report.reopens = reopens

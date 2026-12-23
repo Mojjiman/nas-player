@@ -17,10 +17,14 @@ struct PlayerView: View {
     @State private var showMenu = false
     /// The time under the finger, while the slider or the picture is being dragged.
     @State private var scrubbing: Double?
+    /// Where the video was when the drag began; during it the video itself may move on.
+    @State private var dragFromMs: Int32 = 0
     /// The picture from the lists, until the preview has its own.
     @State private var thumbnail: UIImage?
     @State private var swipe: SwipeSeek?
     @State private var swipeHold: Task<Void, Never>?
+    /// Runs while the finger rests during a drag.
+    @State private var restTask: Task<Void, Never>?
     /// Changes when a swipe passes a tag or reaches an end, for a light tick.
     @State private var swipeTicks = 0
     @State private var hideTask: Task<Void, Never>?
@@ -120,6 +124,7 @@ struct PlayerView: View {
             .onDisappear {
                 hideTask?.cancel()
                 swipeHold?.cancel()
+                restTask?.cancel()
                 saveProgress()
                 preview.stop()
                 model.stop()
@@ -344,12 +349,20 @@ struct PlayerView: View {
     private func scrub(to ms: Double) {
         if scrubbing == nil { preview.begin(item, map: model.seekMap) }
         let clamped = min(max(0, ms), Double(model.lengthMs))
+        guard clamped != scrubbing else { return }
+        if scrubbing == nil { dragFromMs = model.positionMs }
         scrubbing = clamped
         preview.show(ms: Int32(clamped))
+        restTask?.cancel()
+        restTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(AppConfig.holdDelay))
+            if !Task.isCancelled { model.hold(atMs: Int32(clamped)) }
+        }
     }
 
     private func endScrubbing(seeks: Bool) {
-        if seeks, let scrubbing { model.seek(toMs: Int32(scrubbing)) }
+        restTask?.cancel()
+        model.letGo(atMs: seeks ? scrubbing.map { Int32($0) } : nil, picture: preview.lastPicture)
         scrubbing = nil
         preview.end()
     }
@@ -528,7 +541,7 @@ struct PlayerView: View {
             let half = AppConfig.previewWidth / 2 + 8
             let reach = Double(AppConfig.tagMarkReach / max(1, track.width)) * Double(model.lengthMs)
             SeekPreview(
-                preview: preview, placeholder: thumbnail, ms: Int32(ms), fromMs: model.positionMs,
+                preview: preview, placeholder: thumbnail, ms: Int32(ms), fromMs: dragFromMs,
                 tag: tags.nearest(to: ms, within: reach))
                 .fixedSize()
                 .position(

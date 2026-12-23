@@ -85,6 +85,11 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     /// Opened again for a video that was paused.
     private var pausesOnArrival = false
     private var returnedAt: Date?
+    /// During a drag the video waits, paused, where the finger rests.
+    private var held: Held?
+    /// VLC's count when the last jump landed: later pictures are from the new place.
+    private var shownBefore: Int32 = 0
+    private var landedAt = Date.distantPast
     /// Who else reads from the NAS, for the log.
     var otherReaders: () -> String = { "" }
     private var timer: Timer?
@@ -103,6 +108,12 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     /// Taking a snapshot waits for the next picture, which must not hold up the app.
     private let snapshots = DispatchQueue(label: "local.nasplayer.snapshots")
 
+    private struct Held {
+        let fromMs: Int32
+        let wasPlaying: Bool
+        var atMs: Int32
+    }
+
     private struct PendingSeek {
         let targetMs: Int32
         var position: Double
@@ -120,13 +131,14 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
 
     var pictureAspect: CGFloat { shape.aspect ?? fileAspect }
     /// False while the position is not yet the user's: the video has to reach the place to start from first.
-    var isAtUserPosition: Bool { startMs == nil && positionMs > 0 }
+    var isAtUserPosition: Bool { isUnderWay && held == nil }
+    private var isUnderWay: Bool { startMs == nil && positionMs > 0 }
     /// Turns times into positions for the preview, the same way seeking does.
     var seekMap: TimeMap? { statedLengthMs > 0 ? TimeMap(lengthMs: statedLengthMs) : timeMap }
 
     /// The video runs and nothing else is being read for it: time for the preview to get ready.
     var isSettled: Bool {
-        isAtUserPosition && !isWaiting && !hasEnded && !hasFailed && lengthMs > 0 && (statedLengthMs > 0 || probeIsDone)
+        isUnderWay && !isWaiting && !hasEnded && !hasFailed && lengthMs > 0 && (statedLengthMs > 0 || probeIsDone)
     }
 
     func start(_ item: PlayItem, fromMs startMs: Int32?, rate: Double) {
@@ -165,16 +177,40 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         let old = player, oldCanvas = canvas
         // After several attempts in a row only the first canvas had a picture.
         if lastPicture == nil, let picture = oldCanvas.snapshotView(afterScreenUpdates: false) {
-            // On a turned phone it stays in the middle.
-            picture.autoresizingMask = [
-                .flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin,
-            ]
-            surface.addSubview(picture)
-            lastPicture = picture
+            cover(with: picture)
         }
         usePlayer(VLCMediaPlayer())
         oldCanvas.removeFromSuperview()
         retire(old)
+    }
+
+    private func cover(with picture: UIView) {
+        lastPicture?.removeFromSuperview()
+        picture.center = CGPoint(x: surface.bounds.midX, y: surface.bounds.midY)
+        // On a turned phone it stays in the middle.
+        picture.autoresizingMask = [
+            .flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin,
+        ]
+        surface.addSubview(picture)
+        lastPicture = picture
+    }
+
+    private func uncover() {
+        lastPicture?.removeFromSuperview()
+        lastPicture = nil
+    }
+
+    /// Shows the small picture of a drag in the place and size of the video, until the video is there itself.
+    private func coverWithPreview(_ picture: UIView) {
+        guard shape == .original, fileAspect > 0, picture.bounds.width > 0, picture.bounds.height > 0 else { return }
+        func width(in size: CGSize) -> CGFloat { min(size.width, size.height * fileAspect) }
+        let scale = width(in: surface.bounds.size) / width(in: picture.bounds.size)
+        let whole = UIView(frame: surface.bounds)
+        whole.backgroundColor = .black
+        picture.center = CGPoint(x: whole.bounds.midX, y: whole.bounds.midY)
+        picture.transform = CGAffineTransform(scaleX: scale, y: scale)
+        whole.addSubview(picture)
+        cover(with: whole)
     }
 
     private func retire(_ old: VLCMediaPlayer) {
@@ -190,6 +226,9 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         watch.reset()
         isStarved = false
         lastRead = nil
+        held = nil
+        shownBefore = 0
+        landedAt = Date()
         // Shown right away, although the video gets there a moment later.
         if let startMs { positionMs = startMs }
         rateIsApplied = false
@@ -248,9 +287,11 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         returnedAt = Date()
     }
 
+    /// The video runs at the place it was sent to.
     private func arrived() {
-        lastPicture?.removeFromSuperview()
-        lastPicture = nil
+        let isShown = player.media.map { $0.statistics.displayedPictures > shownBefore } ?? false
+        guard isShown || Date().timeIntervalSince(landedAt) > AppConfig.coverPatience else { return }
+        uncover()
         if let returnedAt {
             AppLog.shared.add(String(
                 format: "돌아온 뒤 %.1f초 만에 그림이 다시 움직임", Date().timeIntervalSince(returnedAt)))
@@ -261,6 +302,35 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         pausesOnArrival = false
         shouldPlay = false
         player.pause()
+    }
+
+    /// The finger rests during a drag: goes there already, so that letting go only has to start the video.
+    func hold(atMs ms: Int32) {
+        guard isUnderWay, retryTask == nil, away == nil, !isStale, !hasEnded, !hasFailed, lengthMs > 0 else { return }
+        if let held, abs(held.atMs - ms) < AppConfig.holdToleranceMs { return }
+        if held == nil {
+            held = Held(fromMs: positionMs, wasPlaying: shouldPlay, atMs: ms)
+            shouldPlay = false
+            if player.isPlaying { player.pause() }
+        }
+        held?.atMs = ms
+        seek(toMs: ms)
+    }
+
+    /// The drag is over. Without a time it was broken off, and the video goes on where it was.
+    func letGo(atMs ms: Int32?, picture: UIView?) {
+        guard let held else {
+            guard let ms else { return }
+            if let picture { coverWithPreview(picture) }
+            return seek(toMs: ms)
+        }
+        self.held = nil
+        let target = ms ?? held.fromMs
+        if ms != nil, let picture { coverWithPreview(picture) }
+        if held.wasPlaying { shouldPlay = true }
+        if abs(target - held.atMs) >= AppConfig.holdToleranceMs { seek(toMs: target) }
+        // Without asking whether it plays: a pause from a moment ago may not have reached VLC yet.
+        if held.wasPlaying, retryTask == nil { player.play() }
     }
 
     func togglePlay() {
@@ -323,7 +393,8 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             return
         }
         let gap = AppConfig.stallRetryGaps[retries]
-        let paused = !shouldPlay || pausesOnArrival
+        let paused = !(held?.wasPlaying ?? shouldPlay) || pausesOnArrival
+        held = nil
         retries += 1
         hasFailed = false
         isWaiting = true
@@ -437,6 +508,8 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             pendingSeek = seek
             player.position = Float(seek.position)
         } else {
+            shownBefore = player.media?.statistics.displayedPictures ?? 0
+            landedAt = Date()
             AppLog.shared.add("이동: 목표 \(seek.targetMs / 1000)초, 도착 \(landed / 1000)초, \(seek.tries)번")
             pendingSeek = nil
         }
@@ -505,7 +578,7 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         hasEnded = player.state == .ended
         hasFailed = player.state == .error || (hasFailed && player.state == .stopped)
         // VLC says "buffering" during normal playback too.
-        let isLoading = !player.isPlaying && (player.state == .opening || player.state == .buffering)
+        let isLoading = shouldPlay && !player.isPlaying && (player.state == .opening || player.state == .buffering)
         isWaiting = !hasEnded && !hasFailed && (isLoading || isStarved || startMs != nil)
         // A player that is over reports time 0, which would erase how far the user got.
         guard !hasEnded, !hasFailed, player.state != .stopped else { return }

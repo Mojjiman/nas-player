@@ -11,9 +11,9 @@ enum AppConfig {
     static let videoExtensions: Set<String> = [
         "ts", "m2ts", "mts", "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "asf", "flv", "mpg", "mpeg", "vob", "3gp",
     ]
-    /// VLC plays only after reading this much, at the start and after every jump. Against gaps in the
-    /// network the read-ahead below helps without slowing down jumps.
-    static let networkCachingMilliseconds = 1500
+    /// VLC plays only after reading this much, at the start and after every jump. Gaps in the network are
+    /// covered by the read-ahead below, and VLC raises this by itself when data comes too late.
+    static let networkCachingMilliseconds = 500
     /// VLC's read-ahead (stream filter "prefetch"), in KiB: about 35 s of a 7.4 Mbit/s recording.
     static let readAheadKiB = 32_768
     /// For short looks into a file. VLC never makes the buffer smaller than one read, so that is set too.
@@ -39,6 +39,14 @@ enum AppConfig {
     /// Time reports sooner than this after a jump can still be from before it.
     static let seekSettleTime: TimeInterval = 0.15
     static let seekToleranceMs: Int32 = 2000
+    /// A finger that rests this long during a drag lets the video itself go there already.
+    static let holdDelay: TimeInterval = 0.25
+    /// Letting go this close to where the video already waits only starts it.
+    static let holdToleranceMs: Int32 = 300
+    /// A picture of the new place covers the video until its own is there, but not longer than this.
+    static let coverPatience: TimeInterval = 1.5
+    /// How far from the asked place that picture may be.
+    static let coverToleranceMs: Int32 = 1500
     static let seekTries = 5
     static let statsInterval: TimeInterval = 1
     static let tagFileName = "tags.json"
