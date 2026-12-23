@@ -3,7 +3,8 @@ import MobileVLCKit
 import UIKit
 
 /// Pictures and lengths of videos for the lists, kept on disk by where the video comes from.
-/// Videos on the NAS are opened one at a time, and only while nothing plays.
+/// Most recordings have a picture beside them, which is copied; from the others a frame is taken.
+/// The NAS is asked only while nothing plays.
 @MainActor
 final class ThumbnailStore: ObservableObject {
     @Published private var lengths: [String: Int32] = [:]
@@ -14,11 +15,24 @@ final class ThumbnailStore: ObservableObject {
     private let memory = NSCache<NSString, UIImage>()
     /// Not tried again until the app restarts.
     private var failed: Set<String> = []
-    private var waiting: [(id: UUID, turn: CheckedContinuation<Void, Never>)] = []
-    private var isBusy = false
+    private var unmeasurable: Set<String> = []
+    private var waiting: [Waiter] = []
+    /// Rows still without their picture, whether or not they are in the queue at this moment.
+    private var missingPictures = 0
+    private var isCopying = false
+    private var isOpeningVideo = false
     /// VLC's thumbnailer does not keep itself alive while it works.
     private var grabber: FrameGrabber?
+    private var copier: FileCopier?
     private var probe: LengthProbe?
+
+    private enum Work { case copy, frame, length }
+
+    private struct Waiter {
+        let id: UUID
+        let work: Work
+        let turn: CheckedContinuation<Bool, Never>
+    }
 
     init() {
         memory.countLimit = AppConfig.thumbnailsInMemory
@@ -38,22 +52,34 @@ final class ThumbnailStore: ObservableObject {
         if let picture = await stored(key) { return picture }
         guard !failed.contains(key) else { return nil }
         if case .stash = item.source { return await download(item, key) }
-        await waitForTurn()
-        // Another row may have asked for the same video in the meantime.
-        if Task.isCancelled || failed.contains(key) {
-            endTurn()
-            return nil
+        missingPictures += 1
+        defer {
+            missingPictures -= 1
+            giveTurn()
         }
-        if let picture = await stored(key) {
-            endTurn()
-            return picture
+        if let picture = await inTurn(.copy, key, { await self.copy(item, key) }) { return picture }
+        guard !Task.isCancelled else { return nil }
+        return await inTurn(.frame, key) { await self.grab(item, key) }
+    }
+
+    /// Only for rows on the screen, and only after their pictures.
+    func measureLength(of item: PlayItem) async {
+        let key = Self.key(item.source)
+        guard case .smb = item.source, item.knownLengthMs <= 0, lengths[key] == nil,
+              !unmeasurable.contains(key), !Task.isCancelled, await waitForTurn(.length) else { return }
+        defer { endTurn(.length) }
+        guard !Task.isCancelled, lengths[key] == nil else { return }
+        let map: TimeMap? = await withCheckedContinuation { done in
+            probe = LengthProbe(item) { done.resume(returning: $0) }
         }
-        return await grab(item, key)
+        probe = nil
+        if let map { setLength(map.lengthMs, key) } else { unmeasurable.insert(key) }
     }
 
     func removeAll() {
         memory.removeAllObjects()
         failed = []
+        unmeasurable = []
         lengths = [:]
         guard FileManager.default.fileExists(atPath: folder.path) else { return }
         do {
@@ -112,11 +138,21 @@ final class ThumbnailStore: ObservableObject {
 
     // MARK: Turns
 
-    private func waitForTurn() async {
+    private func inTurn(_ work: Work, _ key: String, _ make: () async -> UIImage?) async -> UIImage? {
+        guard await waitForTurn(work) else { return nil }
+        defer { endTurn(work) }
+        guard !Task.isCancelled, !failed.contains(key) else { return nil }
+        // Another row may have asked for the same video in the meantime.
+        if let picture = await stored(key) { return picture }
+        return await make()
+    }
+
+    /// False when the row that asked went away first; then there is no turn to end.
+    private func waitForTurn(_ work: Work) async -> Bool {
         let id = UUID()
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { (turn: CheckedContinuation<Void, Never>) in
-                waiting.append((id, turn))
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (turn: CheckedContinuation<Bool, Never>) in
+                waiting.append(Waiter(id: id, work: work, turn: turn))
                 giveTurn()
             }
         } onCancel: {
@@ -124,50 +160,93 @@ final class ThumbnailStore: ObservableObject {
         }
     }
 
+    /// The newest request first: that is what the user is looking at. Copying is quick and never
+    /// waits for the slow work of opening a video, which starts only when no copy is left to do.
     private func giveTurn() {
-        guard !isBusy, !isPaused, !waiting.isEmpty else { return }
-        isBusy = true
-        waiting.removeFirst().turn.resume()
+        guard !isPaused else { return }
+        if !isCopying, let turn = takeNewest(.copy) {
+            isCopying = true
+            turn.resume(returning: true)
+        }
+        guard !isCopying, !isOpeningVideo else { return }
+        if let turn = takeNewest(.frame) ?? (missingPictures == 0 ? takeNewest(.length) : nil) {
+            isOpeningVideo = true
+            turn.resume(returning: true)
+        }
     }
 
-    private func endTurn() {
-        isBusy = false
+    private func takeNewest(_ work: Work) -> CheckedContinuation<Bool, Never>? {
+        waiting.lastIndex { $0.work == work }.map { waiting.remove(at: $0).turn }
+    }
+
+    private func endTurn(_ work: Work) {
+        if work == .copy { isCopying = false } else { isOpeningVideo = false }
         giveTurn()
     }
 
-    /// A row that scrolled away goes first: it only has to notice that it was cancelled.
     private func leaveQueue(_ id: UUID) {
         guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
-        waiting.insert(waiting.remove(at: index), at: 0)
-        giveTurn()
+        waiting.remove(at: index).turn.resume(returning: false)
     }
 
     // MARK: Sources
 
-    /// Ends the turn it was called in.
+    /// nil when there is no picture beside the video.
+    private func copy(_ item: PlayItem, _ key: String) async -> UIImage? {
+        guard let url = item.pictureURL else { return nil }
+        let startedAt = Date()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
+        let isDone: Bool = await withCheckedContinuation { done in
+            copier = FileCopier(url, options: item.options, to: file) { done.resume(returning: $0) }
+        }
+        copier = nil
+        // VLC ends the same way for a missing picture; it just leaves no file.
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            if !isDone { AppLog.shared.add("영상 옆 그림을 제때 받지 못했습니다: \(item.title)") }
+            return nil
+        }
+        defer {
+            do {
+                try FileManager.default.removeItem(at: file)
+            } catch {
+                AppLog.shared.add("임시 그림을 지우지 못했습니다: \(error.localizedDescription)")
+            }
+        }
+        guard isDone, let full = UIImage(contentsOfFile: file.path), let picture = await Self.shrunk(full) else {
+            AppLog.shared.add("영상 옆 그림을 쓰지 못했습니다: \(item.title)")
+            return nil
+        }
+        store(picture, key)
+        AppLog.shared.add("썸네일(옆 그림) \(Self.seconds(since: startedAt)): \(item.title)")
+        return picture
+    }
+
     private func grab(_ item: PlayItem, _ key: String) async -> UIImage? {
+        let startedAt = Date()
         let result: FrameGrabber.Result = await withCheckedContinuation { done in
             grabber = FrameGrabber(item) { done.resume(returning: $0) }
         }
         grabber = nil
-        if let picture = result.picture {
-            store(picture, key)
-        } else {
+        setLength(result.lengthMs, key)
+        guard let picture = result.picture else {
             failed.insert(key)
             AppLog.shared.add("썸네일을 만들지 못했습니다: \(item.title)")
+            return nil
         }
-        setLength(result.lengthMs, key)
-        if result.lengthMs > 0 || lengths[key] != nil || result.picture == nil || isPaused {
-            endTurn()
-        } else {
-            // The row gets its picture now; the length follows.
-            probe = LengthProbe(item) { map in
-                self.probe = nil
-                self.setLength(map?.lengthMs ?? 0, key)
-                self.endTurn()
-            }
-        }
-        return result.picture
+        store(picture, key)
+        AppLog.shared.add("썸네일(영상 장면) \(Self.seconds(since: startedAt)): \(item.title)")
+        return picture
+    }
+
+    private static func seconds(since start: Date) -> String {
+        String(format: "%.1f초", Date().timeIntervalSince(start))
+    }
+
+    private static func shrunk(_ full: UIImage) async -> UIImage? {
+        guard full.size.width > 0 else { return nil }
+        let width = AppConfig.thumbnailSize.width
+        return await full.byPreparingThumbnail(
+            ofSize: CGSize(width: width, height: width * full.size.height / full.size.width))
     }
 
     private func download(_ item: PlayItem, _ key: String) async -> UIImage? {
@@ -176,14 +255,11 @@ final class ThumbnailStore: ObservableObject {
             let request = URLRequest(url: url, timeoutInterval: AppConfig.stashTimeout)
             let (data, response) = try await URLSession.shared.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard status == 200, let full = UIImage(data: data), full.size.width > 0 else {
+            guard status == 200, let full = UIImage(data: data), let picture = await Self.shrunk(full) else {
                 failed.insert(key)
                 AppLog.shared.add("Stash 그림을 받지 못했습니다 (HTTP \(status)): \(item.title)")
                 return nil
             }
-            let width = AppConfig.thumbnailSize.width
-            let size = CGSize(width: width, height: width * full.size.height / full.size.width)
-            let picture = await full.byPreparingThumbnail(ofSize: size) ?? full
             store(picture, key)
             return picture
         } catch {

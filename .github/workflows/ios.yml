@@ -32,7 +32,7 @@ jobs:
         working-directory: ios
         run: |
           xcrun swiftc -o "$RUNNER_TEMP/logic" LogicTests/main.swift \
-            Sources/{AppConfig,TagLibrary,TimeMap,WatchHistory,PictureZoom}.swift
+            Sources/{AppConfig,TagLibrary,TimeMap,WatchHistory,PictureZoom,PlayItem}.swift
           "$RUNNER_TEMP/logic"
 
       - name: Restore MobileVLCKit

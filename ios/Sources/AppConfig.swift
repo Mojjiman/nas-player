@@ -35,7 +35,13 @@ enum AppConfig {
 
     static let previewWidth: CGFloat = 224
     static let previewCachingMilliseconds = 300
-    static let previewSeekInterval: TimeInterval = 0.25
+    static let previewCheckInterval: TimeInterval = 0.1
+    /// VLC counts shown pictures only about every 0.25 s, so right after a jump the count still
+    /// grows by pictures from before it.
+    static let previewCountDelay: TimeInterval = 0.3
+    /// A jump that has shown nothing for this long gives way to the next one. Decoding can only start
+    /// at the next key frame, so with less patience some videos would never show anything.
+    static let previewPatience: TimeInterval = 1.5
     /// Longer than `seekSettleTime`: a stale time would send the preview to a wrong place.
     static let previewSettleTime: TimeInterval = 0.4
     static let previewTries = 3
@@ -50,6 +56,9 @@ enum AppConfig {
     static let finishedShare = 0.97
     static let homeRowLimit = 12
 
+    /// The wide picture beside a recording: "X.ts" has "X-fanart.jpg".
+    static let pictureSuffix = "-fanart.jpg"
+    static let pictureCopyTimeout: TimeInterval = 5
     static let thumbnailFolderName = "thumbnails"
     static let thumbnailLengthsFileName = "lengths.json"
     static let thumbnailSize = CGSize(width: 480, height: 270)

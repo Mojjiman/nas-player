@@ -62,6 +62,11 @@ final class LengthProbe: NSObject, VLCMediaPlayerDelegate {
 
     private func timeChanged() {
         guard let player, let position = positions.first else { return }
+        let statedMs = player.media?.length.intValue ?? 0
+        if statedMs > 0 {
+            cancel()
+            return completion(TimeMap(lengthMs: statedMs))
+        }
         guard let soughtAt else {
             self.soughtAt = Date()
             player.position = Float(position)

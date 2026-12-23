@@ -46,7 +46,10 @@ struct VideoThumbnail: View {
             }
             .clipShape(.rect(cornerRadius: 12))
             .accessibilityHidden(true)
-            .task(id: item.source) { picture = await thumbnails.picture(for: item) }
+            .task(id: item.source) {
+                picture = await thumbnails.picture(for: item)
+                await thumbnails.measureLength(of: item)
+            }
     }
 }
 

@@ -17,7 +17,7 @@ struct StashView: View {
                     VideoRow(
                         item: PlayItem(
                             title: scene.name, url: url, options: [:], source: .stash(id: scene.id),
-                            pictureURL: client.screenshotURL(sceneID: scene.id), knownLengthMs: scene.lengthMs),
+                            coverURL: client.screenshotURL(sceneID: scene.id), knownLengthMs: scene.lengthMs),
                         detail: scene.detail, play: play)
                 }
             }

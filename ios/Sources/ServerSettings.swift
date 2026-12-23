@@ -79,7 +79,7 @@ final class ServerSettings: ObservableObject {
     /// Rebuilds a playable item from a stored tag or the history; nil when that server is not set up.
     func playItem(source: VideoSource, title: String, lengthMs: Int32, start: PlayStart = .resume) -> PlayItem? {
         let url: URL?
-        var pictureURL: URL?
+        var coverURL: URL?
         var options: [String: Any] = [:]
         switch source {
         case .smb(let path):
@@ -89,11 +89,11 @@ final class ServerSettings: ObservableObject {
             options = smbOptions
         case .stash(let id):
             url = stashClient?.streamURL(sceneID: id)
-            pictureURL = stashClient?.screenshotURL(sceneID: id)
+            coverURL = stashClient?.screenshotURL(sceneID: id)
         }
         return url.map {
             PlayItem(
-                title: title, url: $0, options: options, source: source, pictureURL: pictureURL,
+                title: title, url: $0, options: options, source: source, coverURL: coverURL,
                 start: start, knownLengthMs: lengthMs)
         }
     }

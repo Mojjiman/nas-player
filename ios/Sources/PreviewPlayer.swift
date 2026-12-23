@@ -17,6 +17,7 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     private var jump: Jump?
     /// The time at which the stream broke off; opening it again there would only repeat that.
     private var brokenMs: Int32?
+    private var report = Report()
 
     private struct Jump {
         let targetMs: Int32
@@ -24,7 +25,23 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         var sentAt = Date()
         var tries = 1
         var hasLanded = false
-        let shownBefore: Int32
+        /// nil until the pictures from before the jump are counted.
+        var shownBefore: Int32?
+        var hasShown = false
+    }
+
+    /// One log line per drag, to see on the phone where the time goes.
+    private struct Report {
+        var beganAt = Date()
+        var openAfter: TimeInterval?
+        var pictureAfter: TimeInterval?
+        var jumps = 0
+        var pictures = 0
+
+        var text: String {
+            func seconds(_ value: TimeInterval?) -> String { value.map { String(format: "%.1f초", $0) } ?? "없음" }
+            return "미리보기: 열림 \(seconds(openAfter)), 첫 그림 \(seconds(pictureAfter)), 이동 \(jumps)번, 그림 \(pictures)번"
+        }
     }
 
     func begin(_ item: PlayItem, map: TimeMap?) {
@@ -33,8 +50,10 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         hasPicture = false
         jump = nil
         brokenMs = nil
+        report = Report()
+        if isOpen { report.openAfter = 0 }
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: AppConfig.previewSeekInterval, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: AppConfig.previewCheckInterval, repeats: true) { [weak self] _ in
             self?.tick()
         }
         // The slider tracks the finger in another run loop mode, where plain timers stand still.
@@ -44,6 +63,7 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     func show(ms: Int32) { targetMs = ms }
 
     func end() {
+        if timer != nil { AppLog.shared.add(report.text) }
         timer?.invalidate()
         timer = nil
         if player?.isPlaying == true { player?.pause() }
@@ -81,21 +101,41 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         next.play()
     }
 
-    /// Runs a few times a second during a drag, so a fast finger does not flood the server with jumps.
+    /// Runs several times a second during a drag. A moving finger gets the next jump only when the
+    /// current one has shown its picture: jumping sooner would drop every picture before it appears.
     private func tick() {
         guard let player else {
             if brokenMs != targetMs { open() }
             return
         }
         guard isOpen, let map else { return }
-        guard let jump, jump.targetMs == targetMs else {
-            self.jump = Jump(
-                targetMs: targetMs, position: Self.safe(map.position(forMs: targetMs)), shownBefore: displayed)
-            send()
-            return
+        if jump != nil { countPictures() }
+        if let jump {
+            let waited = Date().timeIntervalSince(jump.sentAt)
+            if jump.targetMs == targetMs {
+                if jump.hasShown, player.isPlaying, waited > AppConfig.previewHoldTime { player.pause() }
+                return
+            }
+            guard jump.hasShown || waited > AppConfig.previewPatience else { return }
         }
-        let isShown = displayed > jump.shownBefore
-        if isShown, player.isPlaying, Date().timeIntervalSince(jump.sentAt) > AppConfig.previewHoldTime { player.pause() }
+        jump = Jump(targetMs: targetMs, position: Self.safe(map.position(forMs: targetMs)))
+        report.jumps += 1
+        send()
+    }
+
+    private func countPictures() {
+        guard var jump, !jump.hasShown,
+              Date().timeIntervalSince(jump.sentAt) > AppConfig.previewCountDelay else { return }
+        if let before = jump.shownBefore {
+            guard displayed > before else { return }
+            jump.hasShown = true
+            hasPicture = true
+            report.pictures += 1
+            if report.pictureAfter == nil { report.pictureAfter = Date().timeIntervalSince(report.beganAt) }
+        } else {
+            jump.shownBefore = displayed
+        }
+        self.jump = jump
     }
 
     private func send() {
@@ -124,22 +164,25 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
 
     private func timeChanged() {
         guard let player else { return }
+        if !isOpen, timer != nil { report.openAfter = Date().timeIntervalSince(report.beganAt) }
         isOpen = true
         // The finger was gone before the stream had opened.
         guard timer != nil else {
             player.pause()
             return
         }
-        guard var jump, !jump.hasLanded,
+        // Only a resting finger is worth a correction; a moving one is already somewhere else.
+        guard var jump, !jump.hasLanded, jump.targetMs == targetMs,
               Date().timeIntervalSince(jump.sentAt) > AppConfig.previewSettleTime else { return }
         let landed = player.time.intValue
         guard landed > 0 else { return }
-        hasPicture = true
         if abs(landed - jump.targetMs) > AppConfig.seekToleranceMs, jump.tries < AppConfig.previewTries {
             map?.add(position: jump.position, ms: landed)
             jump.position = Self.safe(map?.position(forMs: jump.targetMs) ?? jump.position)
             jump.sentAt = Date()
             jump.tries += 1
+            jump.shownBefore = nil
+            jump.hasShown = false
             self.jump = jump
             send()
         } else {
