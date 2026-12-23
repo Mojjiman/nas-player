@@ -50,14 +50,23 @@ struct PlayerView: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 16) {
-            Button { dismiss() } label: { Image(systemName: "xmark").font(.title3) }
+        HStack(spacing: 4) {
+            Button { dismiss() } label: { Self.barIcon("xmark") }
                 .accessibilityLabel("닫기")
             Text(item.title).font(.headline).lineLimit(1)
             Spacer()
-            Button { showStats.toggle() } label: { Image(systemName: "info.circle").font(.title3) }
+            Button { act { showStats.toggle() } } label: { Self.barIcon("info.circle") }
                 .accessibilityLabel("재생 정보")
         }
+        // Without the panel, taps on these buttons went through to the video.
+        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private static func barIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.title3)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
     }
 
     private var statsPanel: some View {
