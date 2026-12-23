@@ -275,5 +275,116 @@ check(StallWatch.brokeOff(atShare: 0.4, lengthMs: 3_600_000), "한가운데서 �
 check(!StallWatch.brokeOff(atShare: 0.99, lengthMs: 36_000_000) && !StallWatch.brokeOff(atShare: 0.8, lengthMs: 20_000)
     && !StallWatch.brokeOff(atShare: 0, lengthMs: 3_600_000), "진짜 끝과 시작 전")
 
+// Four seconds of a test picture each, made with ffmpeg, a key frame every second. In "open" the groups of
+// pictures are open, and the 33 bits of the clock run over after the second one.
+func recording(_ name: String) -> [UInt8] {
+    guard let data = FileManager.default.contents(atPath: "LogicTests/\(name).ts") else {
+        check(false, "\(name).ts가 없다")
+        return []
+    }
+    return [UInt8](data)
+}
+func keyFrame(
+    _ bytes: [UInt8], from: Int, _ program: TransportStream.Program, isAtEnd: Bool = false
+) -> TransportStream.KeyFrame? {
+    guard case .found(let frame) = TransportStream.keyFrame(in: bytes, from: from, of: program, isAtEnd: isAtEnd)
+    else { return nil }
+    return frame
+}
+func continues(_ bytes: [UInt8], from: Int, _ program: TransportStream.Program) -> Int? {
+    guard case .needsMore(let next) = TransportStream.keyFrame(in: bytes, from: from, of: program) else { return nil }
+    return next
+}
+let recordings: [(name: String, codec: VideoCodec, starts: [Int])] = [
+    ("h264", .h264, [564, 12972, 27824, 42676]), ("open", .h264, [564, 10340, 20868, 33276]),
+    ("hevc", .hevc, [564, 11280, 24440, 37600]),
+]
+for (name, codec, starts) in recordings {
+    let bytes = recording(name)
+    guard let program = TransportStream.program(in: bytes),
+          let beginning = TransportStream.beginning(of: bytes, program) else {
+        check(false, "\(name): 영상을 찾지 못함")
+        continue
+    }
+    check(program == .init(videoPID: 0x100, clockPID: 0x100, codec: codec), "\(name): 영상 번호와 종류")
+    let clock = StreamClock(beginning: beginning)
+    for (second, start) in starts.enumerated() {
+        // From the middle of a packet of the group before.
+        let from = second == 0 ? 0 : starts[second - 1] + 1_001
+        guard let frame = keyFrame(bytes, from: from, program) else {
+            check(false, "\(name): \(second)번째 키프레임이 없음")
+            continue
+        }
+        check(frame.start == start, "\(name): \(second)번째 키프레임의 자리 \(frame.start)")
+        check(clock.ms(frame.pts) == Int32(second * 1000 + 780), "\(name): 시간 \(clock.ms(frame.pts))")
+        check(keyFrame(bytes, from: start, program)?.start == start, "\(name): 바로 그 자리에서 찾기")
+        check(ElementaryStream.parameterSets(frame.data, codec)?.count == (codec == .h264 ? 2 : 3), "\(name): 매개변수")
+        let sample = ElementaryStream.sample(frame.data, codec)
+        var place = 0
+        while place + 4 <= sample.count { place += 4 + sample[place..<(place + 4)].reduce(0) { $0 << 8 | Int($1) } }
+        check(place == sample.count && place > 100, "\(name): 길이로 이은 그림")
+    }
+    let last = starts[3]
+    check(keyFrame(bytes, from: last + 188, program, isAtEnd: true) == nil, "\(name): 마지막 키프레임 뒤")
+    // Far enough to see what kind of picture it is.
+    let cut = Array(bytes[..<(last + (codec == .hevc ? 15 : 5) * 188)])
+    check(continues(cut, from: starts[2] + 188, program) == last, "\(name): 잘린 키프레임은 이어서 읽는다")
+    check(keyFrame(cut, from: last, program, isAtEnd: true)?.start == last, "\(name): 파일 끝의 키프레임")
+    // Cameras: four bytes before each packet.
+    var long: [UInt8] = []
+    for place in stride(from: 0, to: bytes.count, by: 188) {
+        long += [0, 0, 0, 0]
+        long += bytes[place..<min(place + 188, bytes.count)]
+    }
+    check(TransportStream.program(in: long) == program, "\(name): 192바이트 묶음")
+    check(keyFrame(long, from: 5_000, program)?.start == starts[1] / 188 * 192 + 4, "\(name): 192바이트 묶음의 자리")
+    let damaged = Array(bytes[..<6_000]) + bytes[6_100...]
+    check(keyFrame(damaged, from: 5_000, program)?.start == starts[1] - 100, "\(name): 빠진 데이터 뒤에서 다시 맞추기")
+}
+check(TransportStream.program(in: [UInt8](repeating: 0x47, count: 4_000)) == nil, "TS가 아닌 것")
+check(TransportStream.program(in: []) == nil, "빈 파일")
+let overnight = StreamClock(beginning: (1 << 33) - 90_000)
+check(overnight.ms(90_000) == 2_000, "시계가 한 바퀴 돌아도")
+check(overnight.ms((1 << 33) - 180_000) == 0, "시작보다 앞선 시간")
+
+let wishes = NewestWish<Int>()
+check(wishes.put(1) && !wishes.put(2) && !wishes.put(3), "한 번만 일을 시작한다")
+check(wishes.take() == 3 && !wishes.hasNext, "새 것만 남는다")
+check(!wishes.put(4), "일하는 동안에는 다시 시작하지 않는다")
+wishes.putBack(3)
+check(wishes.take() == 4, "다시 해 볼 옛것보다 새 것이 먼저")
+wishes.putBack(4)
+check(wishes.take() == 4 && wishes.take() == nil && wishes.put(5), "다 하면 다음에 새로 시작한다")
+
+var shelf = Shelf<Int, String>(limit: 10)
+shelf.put("a", size: 4, for: 1)
+shelf.put("b", size: 4, for: 2)
+check(shelf.value(1) == "a", "넣은 것")
+shelf.put("c", size: 4, for: 3)
+check(!shelf.contains(2) && shelf.contains(1) && shelf.contains(3) && shelf.size == 8, "오래 쓰지 않은 것부터 버린다")
+shelf.put("d", size: 5, for: 3)
+check(shelf.value(3) == "d" && shelf.size == 9, "같은 것은 바꾼다")
+shelf.put("e", size: 11, for: 4)
+check(!shelf.contains(4) && shelf.size == 9, "너무 큰 것은 두지 않는다")
+shelf.removeAll()
+check(shelf.size == 0 && !shelf.contains(1), "모두 비우기")
+
+var fine = FineScrub()
+check(fine.ms(atX: 100, coarseMs: 5_000, lengthMs: 9_000_000) == 5_000, "쉬기 전에는 크게 움직인다")
+fine.rest(atX: 100, ms: 1_000_000)
+check(fine.ms(atX: 110, coarseMs: 1_300_000, lengthMs: 9_000_000) == 1_000_000 + 10 * AppConfig.fineMsPerPoint, "쉰 뒤 조금씩")
+check(fine.ms(atX: 90, coarseMs: 0, lengthMs: 9_000_000) == 1_000_000 - 10 * AppConfig.fineMsPerPoint, "뒤로도")
+let beyond = 101 + AppConfig.fineReach
+check(fine.ms(atX: beyond, coarseMs: 4_000_000, lengthMs: 9_000_000) == 4_000_000 && !fine.isActive, "멀리 가면 다시 크게")
+check(fine.ms(atX: 101, coarseMs: 1_030_000, lengthMs: 9_000_000) == 1_030_000, "돌아와도 다시 쉴 때까지는 크게")
+fine.rest(atX: 0, ms: 500)
+check(fine.ms(atX: -60, coarseMs: 0, lengthMs: 9_000_000) == 0, "시작 앞으로는 가지 않는다")
+
+let place = SMBPlace(URL(string: "smb://nas.example/video/Folder%20A/clip%231.ts")!)
+check(place?.server == "nas.example" && place?.share == "video" && place?.path == "Folder A/clip#1.ts", "SMB 주소")
+check(SMBPlace(URL(string: "smb://nas.example:1445/video/a.ts")!)?.server == "nas.example:1445", "포트")
+check(SMBPlace(URL(string: "smb://nas.example/video")!) == nil, "공유 폴더뿐인 주소")
+check(SMBPlace(URL(string: "http://nas.example/video/a.ts")!) == nil, "SMB가 아닌 주소")
+
 if failures > 0 { exit(1) }
 print("모두 맞음")

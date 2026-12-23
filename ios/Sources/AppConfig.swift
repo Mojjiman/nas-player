@@ -41,6 +41,8 @@ enum AppConfig {
     static let seekToleranceMs: Int32 = 2000
     /// A finger that rests this long during a drag lets the video itself go there already.
     static let holdDelay: TimeInterval = 0.25
+    /// With the quick pictures of `ScrubReader` a drag has many short rests, and each would cost a jump.
+    static let holdDelayWhileReading: TimeInterval = 0.6
     /// Letting go this close to where the video already waits only starts it.
     static let holdToleranceMs: Int32 = 300
     /// A picture of the new place covers the video until its own is there, but not longer than this.
@@ -100,6 +102,33 @@ enum AppConfig {
     /// A drag that starts this close to the position moves it from where it is.
     static let seekBarGrip: CGFloat = 30
     static let seekBarStepMs = 30_000.0
+
+    /// After resting on the seek bar this long, a finger moves the position in small steps, as long as it
+    /// stays this near (in points). Ten points are about one key frame.
+    static let fineDelay: TimeInterval = 0.3
+    /// No finger is quite still.
+    static let fineJitter = 1.5
+    static let fineReach = 70.0
+    static let fineMsPerPoint = 100.0
+
+    /// Recordings whose pictures the app reads and decodes by itself during a drag.
+    static let transportStreamExtensions: Set<String> = ["ts", "m2ts", "mts", "m2t"]
+    static let shareTimeoutSeconds: Int32 = 3
+    static let scrubChunk = 524_288
+    /// The next key frame should be within this many bytes: more than five seconds of 8 Mbit/s.
+    static let scrubReach = 6_291_456
+    static let scrubChunksMemory = 25_165_824
+    static let scrubPicturesMemory = 50_331_648
+    static let scrubPictureWidth = 1280
+    /// Chunks read ahead in the direction of the finger.
+    static let scrubAhead = 3
+    static let scrubTries = 3
+    static let scrubFailures = 2
+    /// Found this much before or after the wanted time, a picture is looked for again.
+    static let scrubEarlyMs: Int32 = 1500
+    static let scrubLateMs: Int32 = 6000
+    /// This far off, the times in the stream do not run through and are of no use.
+    static let scrubLostMs: Int32 = 30_000
 
     static let previewWidth: CGFloat = 224
     static let previewCachingMilliseconds = 150

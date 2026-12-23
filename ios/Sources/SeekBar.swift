@@ -13,6 +13,12 @@ struct SeekBar: View {
     /// Between the finger and the position when the drag began. nil without a drag.
     @State private var grip: CGFloat?
     @GestureState private var isTouched = false
+    @State private var fine = FineScrub()
+    @State private var restTask: Task<Void, Never>?
+    /// Where the finger was when it last moved noticeably.
+    @State private var restX: Double?
+    /// Changes when the small steps begin, for a light tick.
+    @State private var rests = 0
 
     private var share: Double { lengthMs > 0 ? min(1, max(0, ms / lengthMs)) : 0 }
 
@@ -44,10 +50,12 @@ struct SeekBar: View {
             // Later, so that a drag that ended normally has said so by then.
             Task { @MainActor in
                 guard grip != nil else { return }
+                forgetRest()
                 grip = nil
                 ended(false)
             }
         }
+        .sensoryFeedback(.selection, trigger: rests)
         // With an adjustable action instead, the value was read as "NaN".
         .accessibilityRepresentation {
             Slider(value: Binding(get: { lengthMs > 0 ? min(ms, lengthMs) : 0 }, set: step), in: 0...max(1, lengthMs))
@@ -70,12 +78,37 @@ struct SeekBar: View {
                 guard width > 0 else { return }
                 let offset = grip ?? Self.grip(at: finger.startLocation.x - width * share)
                 grip = offset
-                scrub(min(1, max(0, (finger.location.x - offset) / width)) * lengthMs)
+                let x = finger.location.x
+                let coarse = min(1, max(0, (x - offset) / width)) * lengthMs
+                let next = fine.ms(atX: x, coarseMs: coarse, lengthMs: lengthMs)
+                scrub(next)
+                waitForRest(atX: x, ms: next, width: width)
             }
             .onEnded { _ in
+                forgetRest()
                 grip = nil
                 ended(true)
             }
+    }
+
+    private func waitForRest(atX x: Double, ms: Double, width: CGFloat) {
+        if let restX, abs(x - restX) <= AppConfig.fineJitter { return }
+        restX = x
+        restTask?.cancel()
+        // In a short video the bar itself is finer than the small steps.
+        guard lengthMs / Double(width) > AppConfig.fineMsPerPoint else { return }
+        restTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(AppConfig.fineDelay))
+            guard !Task.isCancelled else { return }
+            if !fine.isActive { rests += 1 }
+            fine.rest(atX: x, ms: ms)
+        }
+    }
+
+    private func forgetRest() {
+        restTask?.cancel()
+        restX = nil
+        fine.end()
     }
 
     /// Near the position the finger holds on to it; elsewhere the position comes to the finger.

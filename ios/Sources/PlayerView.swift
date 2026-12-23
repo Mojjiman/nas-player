@@ -3,6 +3,8 @@ import SwiftUI
 struct PlayerView: View {
     let item: PlayItem
     @StateObject private var model = PlayerModel()
+    /// For recordings on the NAS; everything else has the small picture of `preview`.
+    @StateObject private var reader = ScrubReader()
     @StateObject private var preview = PreviewPlayer()
     @EnvironmentObject private var store: TagStore
     @EnvironmentObject private var watched: HistoryStore
@@ -61,6 +63,8 @@ struct PlayerView: View {
 
     private var needsPreview: Bool { showControls && model.isSettled && !isAway }
 
+    private var isNeededNow: Bool { needsPreview || scrubbing != nil }
+
     /// While true the controls stay on the screen.
     private var holdsControls: Bool {
         scrubbing != nil || showMenu || showTags || editing.renaming != nil || model.hasEnded || model.hasFailed
@@ -76,11 +80,14 @@ struct PlayerView: View {
                     .accessibilityHidden(true)
             }
             Color.black.ignoresSafeArea()
-            VideoSurface(view: model.surface)
-                .scaleEffect(zoom.scale)
-                .offset(zoom.offset)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
+            ZStack {
+                VideoSurface(view: model.surface)
+                if scrubbing != nil, reader.isUsable, let picture = reader.picture { scrubPicture(picture.image) }
+            }
+            .scaleEffect(zoom.scale)
+            .offset(zoom.offset)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
             gestures
             notice
             if showControls, scrubbing == nil { centred { transport } }
@@ -127,24 +134,38 @@ struct PlayerView: View {
                 restTask?.cancel()
                 saveProgress()
                 preview.stop()
+                reader.stop()
                 model.stop()
                 ScreenOrientation.release()
             }
             .onChange(of: needsPreview) { _, isNeeded in
                 if isNeeded {
-                    preview.warmUp(item, map: model.seekMap, ms: model.positionMs)
+                    warmUp()
                 } else {
                     preview.rest()
+                }
+            }
+            .onChange(of: reader.isUsable) { _, isUsable in
+                guard !isUsable, isNeededNow else { return }
+                // It could not read this file: the drag goes on with the other kind of preview.
+                if let scrubbing {
+                    preview.begin(item, map: model.seekMap)
+                    preview.show(ms: Int32(scrubbing))
+                } else {
+                    warmUp()
                 }
             }
             .task(id: showControls || scrubbing != nil) {
                 guard !showControls, scrubbing == nil else { return }
                 try? await Task.sleep(for: .seconds(AppConfig.previewIdleTime))
-                if !Task.isCancelled { preview.closeIfIdle() }
+                guard !Task.isCancelled else { return }
+                preview.closeIfIdle()
+                reader.hangUp()
             }
             .task { thumbnail = await thumbnails.storedScene(for: item.source) }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 preview.closeIfIdle()
+                reader.forget()
             }
             .onChange(of: model.pictureAspect) { turnToFit() }
             .onChange(of: model.lengthMs) { _, length in
@@ -171,6 +192,7 @@ struct PlayerView: View {
             if scrubbing != nil { endScrubbing(seeks: false) }
             model.leave()
             preview.stop()
+            reader.hangUp()
         } else if phase == .active, isAway {
             model.comeBack()
             isAway = false
@@ -230,6 +252,7 @@ struct PlayerView: View {
         turnToFit()
         fills = playback.fillsScreen
         model.otherReaders = { [weak preview] in preview?.summary ?? "" }
+        reader.use(item)
         model.start(known, fromMs: startMs, rate: playback.rate)
         scheduleHide()
     }
@@ -347,24 +370,63 @@ struct PlayerView: View {
     }
 
     private func scrub(to ms: Double) {
-        if scrubbing == nil { preview.begin(item, map: model.seekMap) }
         let clamped = min(max(0, ms), Double(model.lengthMs))
         guard clamped != scrubbing else { return }
-        if scrubbing == nil { dragFromMs = model.positionMs }
+        if scrubbing == nil {
+            dragFromMs = model.positionMs
+            if reader.isUsable { reader.begin(map: model.seekMap) } else { preview.begin(item, map: model.seekMap) }
+        }
         scrubbing = clamped
-        preview.show(ms: Int32(clamped))
+        if reader.isUsable { reader.show(ms: Int32(clamped)) } else { preview.show(ms: Int32(clamped)) }
         restTask?.cancel()
         restTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(AppConfig.holdDelay))
-            if !Task.isCancelled { model.hold(atMs: Int32(clamped)) }
+            let delay = reader.isUsable ? AppConfig.holdDelayWhileReading : AppConfig.holdDelay
+            try? await Task.sleep(for: .seconds(delay))
+            if !Task.isCancelled { model.hold(at: place(ofMs: Int32(clamped))) }
         }
     }
 
     private func endScrubbing(seeks: Bool) {
         restTask?.cancel()
-        model.letGo(atMs: seeks ? scrubbing.map { Int32($0) } : nil, picture: preview.lastPicture)
+        let targetMs = seeks ? scrubbing.map { Int32($0) } : nil
+        model.letGo(at: targetMs.map(place), picture: targetMs.flatMap(lastPicture))
         scrubbing = nil
         preview.end()
+        reader.end()
+    }
+
+    /// The very place of the picture on the screen, so that the video goes on from exactly there.
+    private func place(ofMs ms: Int32) -> SeekPlace {
+        guard reader.isUsable, let picture = reader.picture, picture.targetMs == ms else { return SeekPlace(ms: ms) }
+        return SeekPlace(ms: picture.ms, position: picture.position)
+    }
+
+    /// What was seen last during the drag, if it belongs to the place of letting go.
+    private func lastPicture(forMs ms: Int32) -> UIView? {
+        guard reader.isUsable else { return preview.lastPicture }
+        guard let picture = reader.picture, abs(picture.targetMs - ms) < AppConfig.coverToleranceMs,
+              model.pictureAspect > 0 else { return nil }
+        let view = UIImageView(image: picture.image)
+        // The pixels of the file may not be square.
+        view.frame.size.width = view.frame.height * model.pictureAspect
+        return view
+    }
+
+    private func warmUp() {
+        if reader.isUsable {
+            reader.warmUp(map: model.seekMap, ms: model.positionMs)
+        } else {
+            preview.warmUp(item, map: model.seekMap, ms: model.positionMs)
+        }
+    }
+
+    private func scrubPicture(_ image: UIImage) -> some View {
+        Image(uiImage: image)
+            .resizable()
+            .aspectRatio(model.pictureAspect > 0 ? model.pictureAspect : 16.0 / 9, contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.black)
+            .accessibilityHidden(true)
     }
 
     @ViewBuilder private var notice: some View {
@@ -534,21 +596,26 @@ struct PlayerView: View {
     }
 
     private func previewRow(ms: Double) -> some View {
-        GeometryReader { area in
+        let reach = Double(AppConfig.tagMarkReach / max(1, track.width)) * Double(model.lengthMs)
+        let tag = tags.nearest(to: ms, within: reach)
+        return GeometryReader { area in
             let share = model.lengthMs > 0 ? CGFloat(ms) / CGFloat(model.lengthMs) : 0
             let knob = track.minX + share * track.width
             // The glass frame adds its padding to the picture.
             let half = AppConfig.previewWidth / 2 + 8
-            let reach = Double(AppConfig.tagMarkReach / max(1, track.width)) * Double(model.lengthMs)
-            SeekPreview(
-                preview: preview, placeholder: thumbnail, ms: Int32(ms), fromMs: dragFromMs,
-                tag: tags.nearest(to: ms, within: reach))
-                .fixedSize()
-                .position(
-                    x: min(max(knob, half), max(half, area.size.width - half)),
-                    y: area.size.height / 2)
+            Group {
+                if reader.isUsable {
+                    SeekLabel(ms: Int32(ms), fromMs: dragFromMs, tag: tag)
+                } else {
+                    SeekPreview(preview: preview, placeholder: thumbnail, ms: Int32(ms), fromMs: dragFromMs, tag: tag)
+                }
+            }
+            .fixedSize()
+            .position(
+                x: min(max(knob, half), max(half, area.size.width - half)),
+                y: area.size.height / 2)
         }
-        .frame(height: SeekPreview.height)
+        .frame(height: reader.isUsable ? SeekLabel.height : SeekPreview.height)
     }
 
     private var tagsButton: some View {

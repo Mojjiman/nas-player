@@ -37,6 +37,12 @@ enum PictureShape: String, CaseIterable, Identifiable {
     }
 }
 
+struct SeekPlace {
+    let ms: Int32
+    /// Share of the file (0...1), when a picture was found exactly there.
+    var position: Double?
+}
+
 final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     @Published private(set) var stateText = "준비"
     @Published private(set) var isPlaying = false
@@ -117,6 +123,8 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     private struct PendingSeek {
         let targetMs: Int32
         var position: Double
+        /// The place of a picture found in the file, not a guess.
+        var isExact = false
         var sentAt = Date()
         var tries = 1
     }
@@ -305,7 +313,8 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     }
 
     /// The finger rests during a drag: goes there already, so that letting go only has to start the video.
-    func hold(atMs ms: Int32) {
+    func hold(at place: SeekPlace) {
+        let ms = place.ms
         guard isUnderWay, retryTask == nil, away == nil, !isStale, !hasEnded, !hasFailed, lengthMs > 0 else { return }
         if let held, abs(held.atMs - ms) < AppConfig.holdToleranceMs { return }
         if held == nil {
@@ -314,21 +323,21 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             if player.isPlaying { player.pause() }
         }
         held?.atMs = ms
-        seek(toMs: ms)
+        seek(toMs: ms, position: place.position)
     }
 
     /// The drag is over. Without a time it was broken off, and the video goes on where it was.
-    func letGo(atMs ms: Int32?, picture: UIView?) {
+    func letGo(at place: SeekPlace?, picture: UIView?) {
         guard let held else {
-            guard let ms else { return }
+            guard let place else { return }
             if let picture { coverWithPreview(picture) }
-            return seek(toMs: ms)
+            return seek(toMs: place.ms, position: place.position)
         }
         self.held = nil
-        let target = ms ?? held.fromMs
-        if ms != nil, let picture { coverWithPreview(picture) }
+        let target = place?.ms ?? held.fromMs
+        if place != nil, let picture { coverWithPreview(picture) }
         if held.wasPlaying { shouldPlay = true }
-        if abs(target - held.atMs) >= AppConfig.holdToleranceMs { seek(toMs: target) }
+        if abs(target - held.atMs) >= AppConfig.holdToleranceMs { seek(toMs: target, position: place?.position) }
         // Without asking whether it plays: a pause from a moment ago may not have reached VLC yet.
         if held.wasPlaying, retryTask == nil { player.play() }
     }
@@ -464,7 +473,8 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         subtitleTrackID = id
     }
 
-    func seek(toMs target: Int32) {
+    /// `position` is where that time is in the file, if it is known exactly.
+    func seek(toMs target: Int32, position: Double? = nil) {
         let clamped = max(0, lengthMs > 0 ? min(target, lengthMs) : target)
         // The next attempt starts from there.
         guard retryTask == nil else {
@@ -482,7 +492,10 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             return
         }
         startMs = nil
-        if statedLengthMs <= 0, let map = timeMap {
+        if let position {
+            pendingSeek = PendingSeek(targetMs: clamped, position: position, isExact: true)
+            player.position = Float(position)
+        } else if statedLengthMs <= 0, let map = timeMap {
             pendingSeek = PendingSeek(targetMs: clamped, position: map.position(forMs: clamped))
             player.position = Float(pendingSeek?.position ?? 0)
         } else {
@@ -501,7 +514,7 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         let isGuessed = statedLengthMs <= 0
         if isGuessed { timeMap?.add(position: seek.position, ms: landed) }
         let isOff = abs(landed - seek.targetMs) > AppConfig.seekToleranceMs
-        if isGuessed, isOff, seek.tries < AppConfig.seekTries, let map = timeMap {
+        if isGuessed, !seek.isExact, isOff, seek.tries < AppConfig.seekTries, let map = timeMap {
             seek.position = map.position(forMs: seek.targetMs)
             seek.sentAt = Date()
             seek.tries += 1

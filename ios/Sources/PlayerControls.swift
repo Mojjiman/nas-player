@@ -121,14 +121,49 @@ struct SeekPreview: View {
                     }
                 }
                 .clipShape(.rect(cornerRadius: 12))
-            HStack(spacing: 8) {
-                Text(Clock.text(ms)).bold()
-                Text((ms < fromMs ? "−" : "+") + Clock.text(abs(ms - fromMs))).foregroundStyle(.secondary)
-            }
-            .font(.subheadline.monospacedDigit())
+            SeekTimes(ms: ms, fromMs: fromMs)
         }
         .padding(8)
         .glassEffect(.regular, in: .rect(cornerRadius: 20))
+        .allowsHitTesting(false)
+    }
+}
+
+private struct SeekTimes: View {
+    let ms: Int32
+    let fromMs: Int32
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(Clock.text(ms)).bold()
+            Text((ms < fromMs ? "−" : "+") + Clock.text(abs(ms - fromMs))).foregroundStyle(.secondary)
+        }
+        .font(.subheadline.monospacedDigit())
+    }
+}
+
+/// Stands above the seek bar while the whole screen shows the picture.
+struct SeekLabel: View {
+    let ms: Int32
+    let fromMs: Int32
+    var tag: TimeTag?
+
+    static let height: CGFloat = 44
+
+    var body: some View {
+        HStack(spacing: 10) {
+            SeekTimes(ms: ms, fromMs: fromMs)
+            if let tag {
+                Label(tag.name.isEmpty ? "태그" : tag.name, systemImage: "bookmark.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(TagStyle.accent)
+                    .frame(maxWidth: 160)
+            }
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 14)
+        .frame(height: 36)
+        .glassEffect(.regular.tint(.black.opacity(0.35)), in: .capsule)
         .allowsHitTesting(false)
     }
 }
