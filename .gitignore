@@ -1,0 +1,7 @@
+# XcodeGen·CI가 만드는 것
+ios/*.xcodeproj/
+ios/Generated/
+ios/build/
+ios/Frameworks/
+dist/
+.DS_Store
