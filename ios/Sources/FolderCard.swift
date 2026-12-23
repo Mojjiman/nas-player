@@ -148,7 +148,7 @@ struct FolderPictureSheet: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         VideoThumbnail(item: video.playItem(options: options), order: order)
-                        Text(video.name).font(.caption).lineLimit(2).multilineTextAlignment(.leading)
+                        Text(VideoName(video.name).title).font(.caption).lineLimit(2).multilineTextAlignment(.leading)
                     }
                     .contentShape(Rectangle())
                 }

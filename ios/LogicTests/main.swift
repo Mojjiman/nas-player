@@ -193,5 +193,48 @@ check(setup.save(nil, name: "", address: SMBAddress("nas2/x")!, user: "you") == 
 _ = setup.save(nil, name: "", address: SMBAddress("nas2/x")!, user: "you")
 check(setup.folders.count == 3 && setup.server(host: "nas2") != nil, "같은 폴더는 한 번만")
 
+// Titles, with invented examples.
+func name(_ file: String) -> String { let name = VideoName(file); return name.title + "|" + (name.detail ?? "-") }
+check(name("[가나 채널]_첫 방송_20261009_2030.ts") == "첫 방송|가나 채널 · 2026. 10. 9.", "녹화 이름")
+check(name("[a]__두 번째__방송__20261209_203015.ts") == "두 번째__방송|a · 2026. 12. 9.", "앞뒤의 밑줄만 뺀다")
+check(name("[a]_20261209_2030.mkv") == "a|2026. 12. 9.", "제목이 없는 녹화")
+check(name("[a]_b_20261399_2030.ts") == "[a]_b_20261399_2030|-", "날짜가 아닌 숫자")
+check(name("여행 2026.MP4") == "여행 2026|-" && name("vol.2") == "vol.2|-" && name(".ts") == ".ts|-", "그 밖의 이름")
+
+var library = TagLibrary()
+let day = Date(timeIntervalSince1970: 1_000_000)
+let videoA = VideoSource.smb(path: "/a.ts"), videoB = VideoSource.smb(path: "/b.ts")
+_ = library.add(ms: 90_000, to: videoA, title: "a.ts", lengthMs: 0, now: day)
+let late = library.add(ms: 30_000, to: videoA, title: "a.ts", lengthMs: 0, now: day + 20)
+_ = library.add(ms: 60_000, to: videoB, title: "b.ts", lengthMs: 0, now: day + 10)
+let again = library.add(ms: 30_500, to: videoA, title: "a.ts", lengthMs: 0, now: day + 30)
+check(late.isNew && !again.isNew && again.tag == late.tag && library.tagCount == 3, "같은 순간은 한 번만")
+check(library.moments(.newest).map(\.tag.ms) == [30_000, 60_000, 90_000], "최근에 단 순")
+check(library.moments(.time).map(\.tag.ms) == [30_000, 90_000, 60_000], "영상 시간 순")
+library.rename(late.tag.id, to: " 노래 ")
+check(library.moments(.name).map(\.tag.ms) == [30_000, 90_000, 60_000], "이름이 없는 것은 뒤로")
+check(library.moments(.time, search: "노래").map(\.tag.ms) == [30_000], "태그 이름으로 찾기")
+check(library.groups(.newest).map(\.video.title) == ["a.ts", "b.ts"], "영상별")
+check(library.groups(.newest, search: "B.TS").map(\.moments.count) == [1], "영상 이름으로 찾기")
+check(library.commonNames(5) == ["노래"], "자주 쓴 이름")
+let before = library
+let removed = library.moments(.time)[2]
+library.remove(removed.id)
+check(library.video(for: videoB) == nil, "마지막 태그를 지우면 영상도 빠진다")
+library.restore(removed)
+library.restore(removed)
+check(library == before, "되돌리면 그대로")
+let marks = library.video(for: videoA)!.tags
+check(marks.current(at: 10_000) == nil && marks.current(at: 29_000)?.ms == 30_000, "지금 순간")
+check(marks.next(after: 30_000)?.ms == 90_000 && marks.next(after: 90_000) == nil, "다음 태그")
+check(marks.previous(before: 91_000)?.ms == 30_000 && marks.previous(before: 95_000)?.ms == 90_000, "이전 태그")
+check(marks.nearest(to: 33_000, within: 5_000)?.ms == 30_000 && marks.nearest(to: 50_000, within: 5_000) == nil, "가까운 태그")
+do {
+    let old = #"{"id":"6F9619FF-8B86-D011-B42D-00CF4FC964FF","ms":5,"name":"a"}"#
+    check(try JSONDecoder().decode(TimeTag.self, from: Data(old.utf8)).createdAt == nil, "0.2의 태그")
+} catch {
+    check(false, "JSON: \(error)")
+}
+
 if failures > 0 { exit(1) }
 print("모두 맞음")

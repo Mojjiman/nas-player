@@ -7,6 +7,10 @@ enum AppConfig {
     static let folderParseTimeoutMilliseconds: Int32 = 20_000
     /// VLC already leaves out pictures and subtitles; recorders also leave logs beside the videos.
     static let hiddenFileExtensions: Set<String> = ["log"]
+    /// Left out of the titles shown.
+    static let videoExtensions: Set<String> = [
+        "ts", "m2ts", "mts", "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "asf", "flv", "mpg", "mpeg", "vob", "3gp",
+    ]
     static let networkCachingMilliseconds = 1500
     static let stashPageSize = 50
     static let stashTimeout: TimeInterval = 15
@@ -20,6 +24,21 @@ enum AppConfig {
     static let seekTries = 5
     static let statsInterval: TimeInterval = 1
     static let tagFileName = "tags.json"
+    static let tagPicturesFolderName = "tag-pictures"
+    static let tagPictureWidth: CGFloat = 640
+    static let tagPicturesInMemory = 60
+    /// Right after a jump the picture on the screen can still be from before it.
+    static let tagPictureSettleTime: TimeInterval = 0.8
+    /// VLC reports times a little apart, so a jump to a tag can seem to stop just before it.
+    static let tagReachedMs: Int32 = 1500
+    static let tagBackMs: Int32 = 3000
+    static let tagToastTime: TimeInterval = 4
+    static let tagUndoTime: TimeInterval = 5
+    static let commonTagNames = 8
+    static let tagCardWidth: CGFloat = 200
+    static let tagPanelWidth: CGFloat = 320
+    /// Scrubbing this close to a mark (in points) shows the tag's name.
+    static let tagMarkReach: CGFloat = 8
     static let controlsHideDelay: TimeInterval = 4
 
     static let defaultSkipSeconds = 10

@@ -16,21 +16,29 @@ struct HomeView: View {
         Array(watched.history.videos.filter { $0.resumeMs == nil }.prefix(AppConfig.homeRowLimit))
     }
 
-    private var tagged: [TaggedVideo] {
-        Array(tags.library.videos.sorted { $0.updatedAt > $1.updatedAt }.prefix(AppConfig.homeRowLimit))
+    private var tagged: [TagMoment] {
+        Array(tags.library.moments(.newest).prefix(AppConfig.homeRowLimit))
     }
+
+    @State private var editing = TagEditing()
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 28) {
                 if !unfinished.isEmpty { shelf("이어보기", unfinished, width: 280) }
-                if !tagged.isEmpty { taggedSection }
+                if !tagged.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("최근 태그").font(.title2.bold()).padding(.horizontal)
+                        MomentShelf(moments: tagged, showsVideo: true, play: play, editing: $editing)
+                    }
+                }
                 if !recent.isEmpty { shelf("최근에 연 영상", recent, width: 200) }
             }
             .padding(.vertical)
         }
         .overlay { if unfinished.isEmpty, tagged.isEmpty, recent.isEmpty { emptyNote } }
         .navigationTitle("홈")
+        .tagEditing($editing)
     }
 
     @ViewBuilder private var emptyNote: some View {
@@ -66,7 +74,8 @@ struct HomeView: View {
             Button { play(item) } label: {
                 VStack(alignment: .leading, spacing: 6) {
                     VideoThumbnail(item: item)
-                    Text(video.title).font(.subheadline.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
+                    Text(VideoName(video.title).title)
+                        .font(.subheadline.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
                     if let resumeMs = video.resumeMs {
                         Text("\(Clock.text(resumeMs))부터").font(.caption).foregroundStyle(.secondary).monospacedDigit()
                     }
@@ -90,60 +99,8 @@ struct HomeView: View {
 
     private func missingText(_ title: String, _ source: VideoSource) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.subheadline.weight(.medium)).lineLimit(2)
+            Text(VideoName(title).title).font(.subheadline.weight(.medium)).lineLimit(2)
             Text(settings.missingConnection(of: source)).font(.caption).foregroundStyle(.orange)
         }
-    }
-
-    private var taggedSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("최근 태그").font(.title2.bold()).padding(.horizontal)
-            ForEach(tagged) { video in
-                if let item = settings.playItem(source: video.source, title: video.title, lengthMs: video.lengthMs) {
-                    taggedRow(video, item)
-                } else {
-                    HStack(spacing: 12) {
-                        MissingVideo().frame(width: 128)
-                        missingText(video.title, video.source)
-                    }
-                    .padding(.horizontal)
-                }
-            }
-        }
-    }
-
-    private func taggedRow(_ video: TaggedVideo, _ item: PlayItem) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button { play(item) } label: {
-                HStack(spacing: 12) {
-                    VideoThumbnail(item: item).frame(width: 128)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(video.title).font(.subheadline.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
-                        Text("태그 \(video.tags.count)개").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(video.tags) { tag in
-                        Button {
-                            var tagged = item
-                            tagged.start = .at(ms: tag.ms)
-                            play(tagged)
-                        } label: {
-                            TagLabel(tag: tag)
-                        }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                    }
-                }
-                .padding(.horizontal)
-            }
-        }
-        .padding(.bottom, 4)
     }
 }

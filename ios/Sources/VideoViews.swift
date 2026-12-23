@@ -16,7 +16,7 @@ struct VideoThumbnail: View {
     }
 
     private var lengthMs: Int32 {
-        item.knownLengthMs > 0 ? item.knownLengthMs : thumbnails.lengthMs(for: item.source)
+        thumbnails.knownLengthMs(of: item)
     }
 
     var body: some View {
@@ -69,12 +69,13 @@ struct VideoRow: View {
     let play: (PlayItem) -> Void
 
     var body: some View {
+        let name = VideoName(item.title)
         Button { play(item) } label: {
             HStack(spacing: 12) {
                 VideoThumbnail(item: item, order: order).frame(width: 140)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(item.title).font(.subheadline.weight(.medium)).lineLimit(3)
-                    if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                    Text(name.title).font(.subheadline.weight(.medium)).lineLimit(3)
+                    if let detail = detail ?? name.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer(minLength: 0)
             }
@@ -110,18 +111,6 @@ struct WatchedVideoMenu: View {
                 watched.change { $0.remove(item.source) }
             }
         }
-    }
-}
-
-struct TagLabel: View {
-    let tag: TimeTag
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(Clock.text(tag.ms)).monospacedDigit()
-            if !tag.name.isEmpty { Text(tag.name).bold() }
-        }
-        .font(.footnote)
     }
 }
 

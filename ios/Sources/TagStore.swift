@@ -17,10 +17,15 @@ final class TagStore: ObservableObject {
         }
     }
 
-    func change(_ body: (inout TagLibrary) -> Void) {
+    @discardableResult
+    func change<Result>(_ body: (inout TagLibrary) -> Result) -> Result {
         var next = library
-        body(&next)
-        guard next != library else { return }
+        let result = body(&next)
+        if next != library { save(next) }
+        return result
+    }
+
+    private func save(_ next: TagLibrary) {
         library = next
         do {
             try FileManager.default.createDirectory(

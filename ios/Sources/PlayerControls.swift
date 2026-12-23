@@ -88,6 +88,8 @@ struct SeekPreview: View {
     let ms: Int32
     /// Where the video is now, to show how far the jump goes.
     let fromMs: Int32
+    /// The tag under the finger.
+    var tag: TimeTag?
 
     static let height = AppConfig.previewWidth * 9 / 16 + 44
 
@@ -104,6 +106,18 @@ struct SeekPreview: View {
                         } else if !preview.hasGivenUp {
                             ProgressView()
                         }
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    if let tag {
+                        Label(tag.name.isEmpty ? "태그" : tag.name, systemImage: "bookmark.fill")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .foregroundStyle(TagStyle.accent)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(.black.opacity(0.65), in: .capsule)
+                            .padding(6)
                     }
                 }
                 .clipShape(.rect(cornerRadius: 12))

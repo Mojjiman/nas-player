@@ -8,6 +8,8 @@ struct PlayerView: View {
     @EnvironmentObject private var watched: HistoryStore
     @EnvironmentObject private var playback: PlaybackSettings
     @EnvironmentObject private var thumbnails: ThumbnailStore
+    @EnvironmentObject private var tagPictures: TagPictureStore
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var showControls = true
@@ -22,8 +24,11 @@ struct PlayerView: View {
     /// Changes when a swipe passes a tag or reaches an end, for a light tick.
     @State private var swipeTicks = 0
     @State private var hideTask: Task<Void, Never>?
-    @State private var selectedTag: TimeTag?
-    @State private var renaming: TimeTag?
+    @State private var showTags = false
+    @State private var editing = TagEditing()
+    /// The tag just made, while its note is shown.
+    @State private var savedTag: TagMoment?
+    @State private var savedCount = 0
     @State private var zoom = PictureZoom()
     /// Kept apart from `zoom`, so that turning the phone fills the new shape again.
     @State private var fills = false
@@ -35,6 +40,11 @@ struct PlayerView: View {
     private static let sliderPadding: CGFloat = 16
 
     private var tags: [TimeTag] { store.library.video(for: item.source)?.tags ?? [] }
+    private var moments: [TagMoment] {
+        store.library.video(for: item.source).map { video in
+            video.tags.map { TagMoment(tag: $0, video: video) }
+        } ?? []
+    }
     private var pictureFrame: PictureFrame { PictureFrame(screen: screen, aspect: model.pictureAspect) }
 
     private var isLandscape: Bool { screen.width > screen.height }
@@ -43,10 +53,11 @@ struct PlayerView: View {
 
     /// While true the controls stay on the screen.
     private var holdsControls: Bool {
-        scrubbing != nil || showMenu || selectedTag != nil || renaming != nil || model.hasEnded || model.hasFailed
+        scrubbing != nil || showMenu || showTags || editing.renaming != nil || model.hasEnded || model.hasFailed
     }
 
-    var body: some View {
+    /// Everything on the screen, with what belongs to the tags.
+    private var stage: some View {
         ZStack {
             // VLC draws only into a view that is on the screen; the black hides it until a drag shows it.
             if scrubbing == nil {
@@ -62,52 +73,116 @@ struct PlayerView: View {
                 .allowsHitTesting(false)
             gestures
             notice
-            controls.padding()
-        }
-        .foregroundStyle(.white)
-        .tint(.white)
-        .preferredColorScheme(.dark)
-        .statusBarHidden(!showControls)
-        .persistentSystemOverlays(showControls ? .automatic : .hidden)
-        .onAppear(perform: start)
-        .onDisappear {
-            hideTask?.cancel()
-            swipeHold?.cancel()
-            saveProgress()
-            preview.stop()
-            model.stop()
-            ScreenOrientation.release()
-        }
-        .onChange(of: needsPreview) { _, isNeeded in
-            if isNeeded {
-                preview.warmUp(item, map: model.seekMap, ms: model.positionMs)
-            } else {
-                preview.rest()
+            HStack(spacing: 12) {
+                controls
+                if showTags, isLandscape {
+                    tagPanel
+                        .frame(width: AppConfig.tagPanelWidth)
+                        .glassEffect(.regular, in: .rect(cornerRadius: 28))
+                        .transition(.sliding(from: .trailing, reduced: reducesMotion))
+                }
             }
+            .padding()
+            savedNote
         }
-        .task(id: showControls || scrubbing != nil) {
-            guard !showControls, scrubbing == nil else { return }
-            try? await Task.sleep(for: .seconds(AppConfig.previewIdleTime))
-            if !Task.isCancelled { preview.closeIfIdle() }
+        .tagEditing($editing)
+        // Turned upright the panel would cover the picture; a sheet leaves it free.
+        .sheet(isPresented: Binding(
+            get: { showTags && !isLandscape }, set: { if !$0, !isLandscape { showTags = false } })
+        ) {
+            tagPanel
+                .presentationDetents([.medium, .large])
+                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
-        .task { thumbnail = await thumbnails.storedPicture(for: item.source) }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-            preview.closeIfIdle()
+        .animation(.snappy, value: savedTag)
+        .task(id: savedTag) {
+            guard savedTag != nil else { return }
+            try? await Task.sleep(for: .seconds(AppConfig.tagToastTime))
+            if !Task.isCancelled { savedTag = nil }
         }
-        .onChange(of: model.pictureAspect) { turnToFit() }
-        .onChange(of: model.lengthMs) { _, length in
-            store.change { _ = $0.opened(item.source, title: item.title, lengthMs: length) }
+    }
+
+    var body: some View {
+        stage
+            .foregroundStyle(.white)
+            .tint(.white)
+            .preferredColorScheme(.dark)
+            .statusBarHidden(!showControls)
+            .persistentSystemOverlays(showControls ? .automatic : .hidden)
+            .onAppear(perform: start)
+            .onDisappear {
+                hideTask?.cancel()
+                swipeHold?.cancel()
+                saveProgress()
+                preview.stop()
+                model.stop()
+                ScreenOrientation.release()
+            }
+            .onChange(of: needsPreview) { _, isNeeded in
+                if isNeeded {
+                    preview.warmUp(item, map: model.seekMap, ms: model.positionMs)
+                } else {
+                    preview.rest()
+                }
+            }
+            .task(id: showControls || scrubbing != nil) {
+                guard !showControls, scrubbing == nil else { return }
+                try? await Task.sleep(for: .seconds(AppConfig.previewIdleTime))
+                if !Task.isCancelled { preview.closeIfIdle() }
+            }
+            .task { thumbnail = await thumbnails.storedPicture(for: item.source) }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                preview.closeIfIdle()
+            }
+            .onChange(of: model.pictureAspect) { turnToFit() }
+            .onChange(of: model.lengthMs) { _, length in
+                store.change { _ = $0.opened(item.source, title: item.title, lengthMs: length) }
+            }
+            .onChange(of: model.positionMs / AppConfig.progressSaveIntervalMs) { saveProgress() }
+            .onChange(of: scenePhase) { _, phase in if phase != .active { saveProgress() } }
+            .onChange(of: holdsControls) { _, holds in
+                if holds { showControls = showControls || scrubbing == nil }
+                scheduleHide()
+            }
+            .onChange(of: pictureFrame) { zoom = fills ? filled : pictureFrame.clamped(zoom) }
+            .sensoryFeedback(.success, trigger: savedCount)
+            .sensoryFeedback(.selection, trigger: swipeTicks)
+    }
+
+    // MARK: Tags
+
+    private var tagPanel: some View {
+        TagPanel(
+            moments: moments, item: item, positionMs: model.positionMs, seek: { model.seek(toMs: $0) },
+            close: { withAnimation(.snappy) { showTags = false } })
+    }
+
+    private func addTag() {
+        let added = store.change {
+            $0.add(ms: model.positionMs, to: item.source, title: item.title, lengthMs: model.lengthMs)
         }
-        .onChange(of: model.positionMs / AppConfig.progressSaveIntervalMs) { saveProgress() }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { saveProgress() } }
-        .onChange(of: holdsControls) { _, holds in
-            if holds { showControls = showControls || scrubbing == nil }
-            scheduleHide()
+        savedCount += 1
+        savedTag = moments.first { $0.id == added.tag.id }
+        if added.isNew { Task { await tagPictures.takeSnapshot(for: added.tag.id, from: model) } }
+    }
+
+    @ViewBuilder private var savedNote: some View {
+        if let savedTag {
+            VStack {
+                GlassToast(text: "\(Clock.text(savedTag.tag.ms)) 저장됨", action: "이름 붙이기") {
+                    // Only one sheet at a time.
+                    if !isLandscape { showTags = false }
+                    editing.renaming = savedTag
+                    self.savedTag = nil
+                } picture: {
+                    SavedPicture(moment: savedTag, item: item).id(savedTag.id)
+                }
+                Spacer()
+            }
+            // Below the top bar.
+            .padding(.top, showControls ? 68 : 8)
+            .transition(.sliding(from: .top, reduced: reducesMotion))
         }
-        .onChange(of: pictureFrame) { zoom = fills ? filled : pictureFrame.clamped(zoom) }
-        .sensoryFeedback(.success, trigger: tags.count)
-        .sensoryFeedback(.selection, trigger: swipeTicks)
-        .renameTagAlert($renaming)
     }
 
     private var filled: PictureZoom { pictureFrame.clamped(PictureZoom(scale: pictureFrame.fillScale)) }
@@ -200,6 +275,10 @@ struct PlayerView: View {
     }
 
     private func toggleControls() {
+        if showTags {
+            withAnimation(.snappy) { showTags = false }
+            return
+        }
         withAnimation { showControls.toggle() }
         if showControls { scheduleHide() }
     }
@@ -290,7 +369,7 @@ struct PlayerView: View {
             Button { dismiss() } label: { Image(systemName: "xmark") }
                 .buttonStyle(GlassCircleStyle())
                 .accessibilityLabel("닫기")
-            Text(item.title)
+            Text(VideoName(item.title).title)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
                 .padding(.horizontal, 16)
@@ -350,16 +429,11 @@ struct PlayerView: View {
                 previewRow(ms: scrubbing)
             } else {
                 HStack(spacing: 10) {
-                    tagRow
-                    Button {
-                        act {
-                            store.change {
-                                $0.add(
-                                    ms: model.positionMs, to: item.source, title: item.title,
-                                    lengthMs: model.lengthMs)
-                            }
-                        }
-                    } label: { Image(systemName: "bookmark.fill") }
+                    if !tags.isEmpty { tagsButton }
+                    Spacer(minLength: 0)
+                    Button { act(addTag) } label: {
+                        Image(systemName: "bookmark").symbolEffect(.bounce, value: reducesMotion ? 0 : savedCount)
+                    }
                         .buttonStyle(GlassCircleStyle())
                         .accessibilityLabel("지금 시간에 태그 달기")
                 }
@@ -404,7 +478,10 @@ struct PlayerView: View {
             let knob = inset + share * (area.size.width - 2 * inset)
             // The glass frame adds its padding to the picture.
             let half = AppConfig.previewWidth / 2 + 8
-            SeekPreview(preview: preview, placeholder: thumbnail, ms: Int32(ms), fromMs: model.positionMs)
+            let reach = Double(AppConfig.tagMarkReach / max(1, area.size.width - 2 * inset)) * Double(model.lengthMs)
+            SeekPreview(
+                preview: preview, placeholder: thumbnail, ms: Int32(ms), fromMs: model.positionMs,
+                tag: tags.nearest(to: ms, within: reach))
                 .fixedSize()
                 .position(
                     x: min(max(knob, half), max(half, area.size.width - half)),
@@ -413,35 +490,20 @@ struct PlayerView: View {
         .frame(height: SeekPreview.height)
     }
 
-    /// Tap jumps to the tag, a long press offers rename and delete.
-    private var tagRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(tags) { tag in
-                    TagLabel(tag: tag)
-                        .padding(.horizontal, 14)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .glassEffect(.regular.interactive(), in: .capsule)
-                        .contentShape(.capsule)
-                        .onTapGesture { act { model.seek(toMs: tag.ms) } }
-                        .onLongPressGesture { selectedTag = tag }
-                        .accessibilityElement(children: .combine)
-                        .accessibilityAddTraits(.isButton)
-                }
+    private var tagsButton: some View {
+        Button { act { withAnimation(.snappy) { showTags.toggle() } } } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "bookmark.fill").foregroundStyle(TagStyle.accent)
+                Text("\(tags.count)").monospacedDigit()
             }
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 14)
+            .frame(minWidth: 44, minHeight: 44)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .contentShape(.capsule)
         }
-        .frame(height: 44)
-        .allowsHitTesting(!tags.isEmpty)
-        .onScrollPhaseChange { _, _ in scheduleHide() }
-        .confirmationDialog(
-            selectedTag.map { "\(Clock.text($0.ms)) \($0.name)" } ?? "",
-            isPresented: Binding(get: { selectedTag != nil }, set: { if !$0 { selectedTag = nil } }),
-            titleVisibility: .visible, presenting: selectedTag
-        ) { tag in
-            Button("이름 바꾸기") { renaming = tag }
-            Button("삭제", role: .destructive) { store.change { $0.remove(tag.id) } }
-            Button("취소", role: .cancel) {}
-        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("태그 \(tags.count)개 보기")
     }
 
     private var tagMarks: some View {
@@ -450,11 +512,12 @@ struct PlayerView: View {
                 ForEach(tags) { tag in
                     let share = min(1, CGFloat(tag.ms) / CGFloat(model.lengthMs))
                     Capsule()
-                        .fill(.yellow)
-                        .frame(width: 3, height: 14)
+                        .fill(TagStyle.accent)
+                        .frame(width: 4, height: 7)
                         .position(
                             x: Self.knobInset + share * (area.size.width - 2 * Self.knobInset),
-                            y: area.size.height / 2)
+                            // Above the track, where the knob does not hide them.
+                            y: area.size.height / 2 - 10)
                 }
             }
         }
@@ -474,5 +537,18 @@ struct PlayerView: View {
             try? await Task.sleep(for: .seconds(AppConfig.controlsHideDelay))
             if !Task.isCancelled { withAnimation { showControls = false } }
         }
+    }
+}
+
+/// The small picture in the note about a new tag.
+private struct SavedPicture: View {
+    let moment: TagMoment
+    let item: PlayItem
+    @State private var picture: UIImage?
+
+    var body: some View {
+        TagPicture(moment: moment, item: item, picture: $picture)
+            .frame(width: 64)
+            .clipShape(.rect(cornerRadius: 8))
     }
 }

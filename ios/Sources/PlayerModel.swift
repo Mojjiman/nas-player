@@ -70,6 +70,9 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     private var rateIsApplied = false
     private var lengthIsUnknowable = false
     private var probeIsDone = false
+    private var soughtAt = Date.distantPast
+    /// Taking a snapshot waits for the next picture, which must not hold up the app.
+    private let snapshots = DispatchQueue(label: "local.nasplayer.snapshots")
 
     private struct PendingSeek {
         let targetMs: Int32
@@ -138,6 +141,8 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         timer = nil
         probe?.cancel()
         AppLog.shared.add("재생 끝: \(summary)")
+        // VLC raises an exception when the picture goes away under a snapshot.
+        snapshots.sync {}
         player.stop()
         player.drawable = nil
         UIApplication.shared.isIdleTimerDisabled = false
@@ -190,6 +195,7 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         let clamped = max(0, lengthMs > 0 ? min(target, lengthMs) : target)
         if hasEnded || hasFailed { return reopen(atMs: clamped) }
         positionMs = clamped
+        soughtAt = Date()
         // Without a length VLC cannot jump yet; `refresh` does it as soon as there is one.
         guard lengthMs > 0 || lengthIsUnknowable else {
             startMs = clamped
@@ -219,6 +225,24 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             AppLog.shared.add("이동: 목표 \(seek.targetMs / 1000)초, 도착 \(landed / 1000)초, \(seek.tries)번")
             pendingSeek = nil
         }
+    }
+
+    /// Writes the picture on the screen to a PNG file. False when there is none, or when it could still
+    /// be from before a jump.
+    @MainActor func saveSnapshot(to file: URL) async -> Bool {
+        guard isAtUserPosition, !isWaiting, !hasEnded, !hasFailed, pendingSeek == nil, player.hasVideoOut,
+              Date().timeIntervalSince(soughtAt) > AppConfig.tagPictureSettleTime else { return false }
+        let playing = player
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            snapshots.async {
+                // A height of 0 keeps the shape. VLC raises an exception without a picture.
+                if playing.hasVideoOut {
+                    playing.saveVideoSnapshot(at: file.path, withWidth: Int32(AppConfig.tagPictureWidth), andHeight: 0)
+                }
+                done.resume()
+            }
+        }
+        return FileManager.default.fileExists(atPath: file.path)
     }
 
     private func findLengthIfMissing() {

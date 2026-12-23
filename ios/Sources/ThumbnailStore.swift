@@ -64,6 +64,10 @@ final class ThumbnailStore: ObservableObject {
 
     func lengthMs(for source: VideoSource) -> Int32 { lengths[Self.key(source)] ?? 0 }
 
+    func knownLengthMs(of item: PlayItem) -> Int32 {
+        item.knownLengthMs > 0 ? item.knownLengthMs : lengthMs(for: item.source)
+    }
+
     /// nil when there is no picture, or when the row that asked has gone.
     func picture(for item: PlayItem, order: Int = 0) async -> UIImage? {
         let key = Self.key(item.source)
@@ -83,6 +87,26 @@ final class ThumbnailStore: ObservableObject {
 
     /// Never asks the server.
     func storedPicture(for source: VideoSource) async -> UIImage? { await stored(Self.key(source)) }
+
+    /// The picture at a time, for a tag. Not kept here. nil without a known length.
+    func frame(of item: PlayItem, atMs ms: Int32, order: Int) async -> UIImage? {
+        let lengthMs = knownLengthMs(of: item)
+        guard lengthMs > 0, await waitForTurn(.frame, order) else { return nil }
+        defer { endTurn(.frame) }
+        guard !Task.isCancelled else { return nil }
+        let position = Float(TimeMap(lengthMs: lengthMs).position(forMs: ms))
+        let height = AppConfig.tagPictureWidth * 9 / 16
+        let result: FrameGrabber.Result = await withCheckedContinuation { done in
+            grabber = FrameGrabber(
+                item, position: position, size: CGSize(width: AppConfig.tagPictureWidth, height: height)
+            ) { done.resume(returning: $0) }
+        }
+        grabber = nil
+        // Near the beginning of a file that states its length, VLC goes to a place of its own choice.
+        if position <= FrameGrabber.leastPosition, result.lengthMs > 0 { return nil }
+        if result.picture == nil { AppLog.shared.add("태그 그림을 만들지 못했습니다: \(item.title)") }
+        return result.picture
+    }
 
     /// Only for rows on the screen, and only after their pictures.
     func measureLength(of item: PlayItem, order: Int) async {
@@ -411,19 +435,25 @@ private final class FrameGrabber: NSObject, VLCMediaThumbnailerDelegate {
         let lengthMs: Int32
     }
 
+    static let leastPosition: Float = 0.05
     private let media: VLCMedia
     private var thumbnailer: VLCMediaThumbnailer?
     private var completion: ((Result) -> Void)?
 
-    init(_ item: PlayItem, completion: @escaping (Result) -> Void) {
+    init(
+        _ item: PlayItem, position: Float = AppConfig.thumbnailPosition, size: CGSize = AppConfig.thumbnailSize,
+        completion: @escaping (Result) -> Void
+    ) {
         media = VLCMedia(url: item.url)
         media.addOptions(item.options)
         self.completion = completion
         super.init()
         let thumbnailer = VLCMediaThumbnailer(media: media, andDelegate: self)
-        thumbnailer.thumbnailWidth = AppConfig.thumbnailSize.width
-        thumbnailer.thumbnailHeight = AppConfig.thumbnailSize.height
-        thumbnailer.snapshotPosition = AppConfig.thumbnailPosition
+        thumbnailer.thumbnailWidth = size.width
+        thumbnailer.thumbnailHeight = size.height
+        // 0 and 0.3 have a meaning of their own for VLC, see `AppConfig.thumbnailPosition`.
+        let inside = min(max(position, 0.0001), Float(AppConfig.lengthProbePositions[0]))
+        thumbnailer.snapshotPosition = inside == 0.3 ? 0.3001 : inside
         self.thumbnailer = thumbnailer
         thumbnailer.fetchThumbnail()
     }
