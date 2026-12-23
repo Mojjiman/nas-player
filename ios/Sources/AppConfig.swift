@@ -113,7 +113,7 @@ enum AppConfig {
 
     /// Recordings whose pictures the app reads and decodes by itself during a drag.
     static let transportStreamExtensions: Set<String> = ["ts", "m2ts", "mts", "m2t"]
-    static let shareTimeoutSeconds: Int32 = 3
+    static let shareTimeout: TimeInterval = 3
     static let scrubChunk = 524_288
     /// The next key frame should be within this many bytes: more than five seconds of 8 Mbit/s.
     static let scrubReach = 6_291_456
