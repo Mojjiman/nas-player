@@ -108,6 +108,11 @@ enum AppConfig {
     static let nextVideoDelay = 5
     /// How long the scale stays on the screen after pinching.
     static let zoomNoteTime: TimeInterval = 0.8
+    /// Points from the darkest to the brightest screen.
+    static let brightnessReach = 280.0
+    /// A drag for the brightness does not begin this close to the upper or lower edge.
+    static let brightnessEdge = 44.0
+    static let brightnessNoteTime: TimeInterval = 0.8
     /// Letting go this close to the fitting or the filling size snaps to it.
     static let zoomSnap: CGFloat = 0.1
 

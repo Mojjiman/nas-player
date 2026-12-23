@@ -190,6 +190,25 @@ struct CancelHint: View {
     }
 }
 
+struct BrightnessNote: View {
+    let level: Double
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: level < 0.5 ? "sun.min.fill" : "sun.max.fill").frame(width: 24)
+            Capsule()
+                .fill(.white.opacity(0.3))
+                .overlay(alignment: .leading) { Capsule().fill(.white).frame(width: 120 * level) }
+                .frame(width: 120, height: 5)
+                .clipShape(.capsule)
+        }
+        .font(.headline)
+        .touchNote()
+        .accessibilityElement()
+        .accessibilityLabel("밝기 \(Int((level * 100).rounded()))%")
+    }
+}
+
 extension View {
     /// Floats over the picture for as long as a finger is doing something.
     func touchNote() -> some View {

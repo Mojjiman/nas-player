@@ -62,6 +62,9 @@ struct PlayerView: View {
     /// The scale is shown while two fingers change it and a moment longer.
     @State private var showsZoom = false
     @State private var isPinching = false
+    /// The brightness, while a finger changes it and a moment longer.
+    @State private var brightness: BrightnessDrag?
+    @State private var isBrightening = false
     @State private var swipe: SwipeSeek?
     @State private var swipeHold: Task<Void, Never>?
     /// Runs while the finger rests during a drag.
@@ -430,14 +433,7 @@ struct PlayerView: View {
                 withAnimation { zoom = snapped }
                 fills = !snapped.isFit && snapped.scale == pictureFrame.fillScale
             },
-            dragKind: { isHorizontal in
-                let reach = pictureFrame.reach(at: zoom.scale)
-                // Where there is nothing left to pan, a sideways drag still seeks.
-                if zoom.isFit || (isHorizontal && reach.width < 1) {
-                    return isHorizontal && model.lengthMs > 0 ? .seek : nil
-                }
-                return .pan
-            },
+            dragKind: dragKind,
             dragged: { drag, step, total, finger, since in
                 switch drag {
                 case .pan:
@@ -452,9 +448,12 @@ struct PlayerView: View {
                             step: step.width, total: total.width, x: finger.x, width: screen.width,
                             at: ProcessInfo.processInfo.systemUptime)
                     }
+                case .brightness:
+                    brighten(step: step.height)
                 }
             },
             dragEnded: { drag, isCompleted in
+                if drag == .brightness { isBrightening = false }
                 guard drag == .seek else { return }
                 swipeHold?.cancel()
                 swipe = nil
@@ -466,6 +465,29 @@ struct PlayerView: View {
         .accessibilityLabel("영상 화면")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { toggleControls() }
+    }
+
+    /// Where there is nothing left to pan, a drag does the same as on the whole picture.
+    private func dragKind(_ isHorizontal: Bool, _ start: CGPoint) -> PictureGestures.Drag? {
+        let reach = pictureFrame.reach(at: zoom.scale)
+        guard zoom.isFit || (isHorizontal ? reach.width : reach.height) < 1 else { return .pan }
+        if isHorizontal { return model.lengthMs > 0 ? .seek : nil }
+        let isBrightness = BrightnessDrag.begins(
+            x: start.x, y: start.y, width: screen.width, height: screen.height)
+        if isBrightness { return .brightness }
+        return zoom.isFit ? nil : .pan
+    }
+
+    private func brighten(step: CGFloat) {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let display = scenes.first?.screen else { return }
+        // Asked anew for every drag: it may have been changed elsewhere since the last one.
+        var next = BrightnessDrag(from: display.brightness)
+        if isBrightening, let brightness { next = brightness }
+        isBrightening = true
+        next.move(step: step)
+        brightness = next
+        display.brightness = next.level
     }
 
     private func toggleControls() {
@@ -633,7 +655,17 @@ struct PlayerView: View {
                 .frame(maxHeight: .infinity, alignment: .top)
                 .padding(.top, showControls ? 68 : 16)
         }
-        if showsZoom, !isHurrying, sceneNote == nil {
+        if let brightness {
+            BrightnessNote(level: brightness.level)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .padding(.top, showControls ? 68 : 16)
+                .task(id: isBrightening) {
+                    guard !isBrightening else { return }
+                    try? await Task.sleep(for: .seconds(AppConfig.brightnessNoteTime))
+                    if !Task.isCancelled { withAnimation(.snappy) { self.brightness = nil } }
+                }
+        }
+        if showsZoom, !isHurrying, sceneNote == nil, brightness == nil {
             Label("\(Double(zoom.scale).formatted(.number.precision(.fractionLength(1))))배", systemImage: "magnifyingglass")
                 .font(.headline.monospacedDigit())
                 .touchNote()

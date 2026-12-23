@@ -10,7 +10,7 @@ struct TagMoment: Identifiable, Equatable {
     var createdAt: Date { tag.createdAt ?? video.updatedAt }
 }
 
-/// A video with its tags in the order chosen by the user.
+/// A video with its tags in the order of their times.
 struct TagGroup: Identifiable {
     let video: TaggedVideo
     let moments: [TagMoment]
@@ -31,7 +31,8 @@ extension TagLibrary {
         return Self.sorted(found, order)
     }
 
-    /// Videos with the tags that fit the search; all of them when the title fits.
+    /// Videos with the tags that fit the search; all of them when the title fits. The order is that of the
+    /// videos.
     func groups(_ order: TagOrder, search: String = "") -> [TagGroup] {
         matches(search)
             .sorted {
@@ -40,7 +41,7 @@ extension TagLibrary {
             }
             .map { video in
                 TagGroup(
-                    video: video, moments: Self.sorted(video.tags.map { TagMoment(tag: $0, video: video) }, order))
+                    video: video, moments: Self.sorted(video.tags.map { TagMoment(tag: $0, video: video) }, .time))
             }
     }
 

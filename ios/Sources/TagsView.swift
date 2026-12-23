@@ -12,7 +12,7 @@ struct TagsView: View {
     @EnvironmentObject private var settings: ServerSettings
     @EnvironmentObject private var store: TagStore
     @AppStorage("tagLayout") private var arrangement = Arrangement.videos
-    @AppStorage("tagOrder") private var order = TagOrder.newest
+    @AppStorage("tagOrder") private var order = TagOrder.time
     @State private var search = ""
     @State private var editing = TagEditing()
     @State private var width: CGFloat = 0

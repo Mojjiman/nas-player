@@ -4,7 +4,7 @@ import UIKit
 /// The layer between the picture and the controls. UIKit recognizers, because they can tell one
 /// finger from two and can refuse a drag by its direction.
 struct PictureGestures: UIViewRepresentable {
-    enum Drag { case pan, seek }
+    enum Drag { case pan, seek, brightness }
 
     let tapped: () -> Void
     /// True when it began a series: then every quick tap that follows on that side is a `tappedAgain`.
@@ -15,8 +15,8 @@ struct PictureGestures: UIViewRepresentable {
     /// Growth since the last call, the middle of the fingers, and how far that middle moved.
     let pinched: (CGFloat, CGPoint, CGSize) -> Void
     let pinchEnded: () -> Void
-    /// What a drag in this direction does; nil when nothing.
-    let dragKind: (_ isHorizontal: Bool) -> Drag?
+    /// What a drag in this direction from there does; nil when nothing.
+    let dragKind: (_ isHorizontal: Bool, _ start: CGPoint) -> Drag?
     /// `since` is when the finger came down, in system uptime.
     let dragged: (Drag, _ step: CGSize, _ total: CGSize, _ at: CGPoint, _ since: TimeInterval) -> Void
     let dragEnded: (Drag, _ isCompleted: Bool) -> Void
@@ -117,7 +117,7 @@ struct PictureGestures: UIViewRepresentable {
                 let velocity = pan.velocity(in: pan.view)
                 way = CGSize(width: velocity.x, height: velocity.y)
             }
-            drag = actions.dragKind(abs(way.width) > abs(way.height))
+            drag = actions.dragKind(abs(way.width) > abs(way.height), touchedPoint)
             return drag != nil
         }
 
