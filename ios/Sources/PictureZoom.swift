@@ -57,6 +57,19 @@ struct PictureFrame: Equatable {
                 height: y - (y - zoom.offset.height) * change + moved.height)))
     }
 
+    /// The part of the picture inside the screen, as shares of its width and height.
+    func visible(_ zoom: PictureZoom) -> CGRect {
+        let size = CGSize(width: fitted.width * zoom.scale, height: fitted.height * zoom.scale)
+        guard size.width > 0, size.height > 0 else { return CGRect(x: 0, y: 0, width: 1, height: 1) }
+        let left = (screen.width - size.width) / 2 + zoom.offset.width
+        let top = (screen.height - size.height) / 2 + zoom.offset.height
+        let picture = CGRect(origin: CGPoint(x: left, y: top), size: size)
+        let seen = picture.intersection(CGRect(origin: .zero, size: screen))
+        return CGRect(
+            x: (seen.minX - left) / size.width, y: (seen.minY - top) / size.height,
+            width: seen.width / size.width, height: seen.height / size.height)
+    }
+
     /// Called when the fingers leave the screen.
     func snapped(_ zoom: PictureZoom) -> PictureZoom {
         if abs(zoom.scale / fillScale - 1) < AppConfig.zoomSnap, fillScale > 1 + AppConfig.zoomSnap {

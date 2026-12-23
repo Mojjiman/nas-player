@@ -537,15 +537,15 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
 
     /// Writes the picture on the screen to a PNG file. False when there is none, or when it could still
     /// be from before a jump.
-    @MainActor func saveSnapshot(to file: URL) async -> Bool {
+    @MainActor func saveSnapshot(to file: URL, width: CGFloat = AppConfig.tagPictureWidth) async -> Bool {
         guard isAtUserPosition, !isWaiting, !hasEnded, !hasFailed, pendingSeek == nil, player.hasVideoOut,
               Date().timeIntervalSince(soughtAt) > AppConfig.tagPictureSettleTime else { return false }
         let playing = player
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             snapshots.async {
-                // A height of 0 keeps the shape. VLC raises an exception without a picture.
+                // A height of 0 keeps the shape, a width of 0 as well the size. VLC raises an exception without a picture.
                 if playing.hasVideoOut {
-                    playing.saveVideoSnapshot(at: file.path, withWidth: Int32(AppConfig.tagPictureWidth), andHeight: 0)
+                    playing.saveVideoSnapshot(at: file.path, withWidth: Int32(width), andHeight: 0)
                 }
                 done.resume()
             }

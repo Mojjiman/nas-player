@@ -37,6 +37,22 @@ check(wide.snapped(PictureZoom(scale: 1.05)).isFit, "맞춤으로 붙기")
 check(wide.snapped(PictureZoom(scale: wide.fillScale * 1.05)).scale == wide.fillScale, "채우기로 붙기")
 check(wide.snapped(PictureZoom(scale: 2)).scale == 2, "그 밖의 배율은 그대로")
 
+let whole = wide.visible(PictureZoom())
+check(near(whole.minX, 0) && near(whole.width, 1) && near(whole.height, 1), "맞춤이면 그림 전체를 저장한다")
+let half = wide.visible(PictureZoom(scale: 4))
+check(near(half.midX, 0.5) && near(half.midY, 0.5) && near(half.height, 0.25), "확대하면 보이는 부분만")
+let left = wide.visible(wide.clamped(PictureZoom(scale: 4, offset: CGSize(width: 9999, height: 0))))
+check(near(left.minX, 0) && near(left.width, half.width), "왼쪽 끝")
+
+let listed = ["a 20261201.ts", "b 20261203.ts", "c 20261202.ts"]
+func arranged(_ order: VideoOrder, hides: Bool, current: String = "") -> String {
+    VideoListRules(order: order, hidesWatched: hides).arranged(
+        listed, name: { $0 }, isWatched: { $0.hasPrefix("b") }, isCurrent: { $0 == current }
+    ).map { String($0.prefix(1)) }.joined()
+}
+check(arranged(.name, hides: false) == "abc" && arranged(.newest, hides: false) == "bca", "정렬")
+check(arranged(.name, hides: true) == "ac" && arranged(.newest, hides: true, current: listed[1]) == "bca", "다 본 영상 숨기기")
+
 var history = WatchHistory()
 let first = VideoSource.smb(path: "/a.ts"), second = VideoSource.stash(id: "1")
 history.opened(first, title: "a")

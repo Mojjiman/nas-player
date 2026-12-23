@@ -74,6 +74,11 @@ struct PlayerView: View {
     /// The tag just made, while its note is shown.
     @State private var savedTag: TagMoment?
     @State private var savedCount = 0
+    /// Starts by itself in a moment.
+    @State private var upNext: PlayItem?
+    /// What became of saving the scene, while that is shown.
+    @State private var sceneNote: SceneSaver.Outcome?
+    @State private var isSavingScene = false
     @State private var zoom = PictureZoom()
     /// Kept apart from `zoom`, so that turning the phone fills the new shape again.
     @State private var fills = false
@@ -100,8 +105,15 @@ struct PlayerView: View {
 
     private var needsPreview: Bool { showControls && model.isSettled && !isAway }
 
-    /// Pictures for the list of videos are fetched only while it is open and the video itself lacks nothing.
-    private var fetchesPictures: Bool { panel == .videos && !model.isWaiting && scrubbing == nil && !isAway }
+    /// Pictures of other videos are fetched only while they are shown and the video itself lacks nothing.
+    private var fetchesPictures: Bool {
+        upNext != nil || (panel == .videos && !model.isWaiting && scrubbing == nil && !isAway)
+    }
+
+    /// The user is busy with something else than waiting for the next video.
+    private var isOccupied: Bool {
+        scrubbing != nil || showMenu || panel != nil || editing.renaming != nil || isAway || !model.hasEnded
+    }
 
     private var isNeededNow: Bool { needsPreview || scrubbing != nil }
 
@@ -132,7 +144,11 @@ struct PlayerView: View {
             gestures
             notice
             touchNotes
-            if showControls, scrubbing == nil { centred { transport } }
+            if let upNext {
+                centred { NextVideoCard(item: upNext, play: { change(to: upNext) }, cancel: { self.upNext = nil }) }
+            } else if showControls, scrubbing == nil {
+                centred { transport }
+            }
             HStack(spacing: Self.panelGap) {
                 controls
                 if let panel, isLandscape {
@@ -180,6 +196,14 @@ struct PlayerView: View {
                 try? await Task.sleep(for: .seconds(AppConfig.tapSeriesGap))
                 if !Task.isCancelled { skips = nil }
             }
+            .animation(.snappy, value: sceneNote)
+            .task(id: sceneNote) {
+                guard sceneNote != nil else { return }
+                try? await Task.sleep(for: .seconds(AppConfig.sceneNoteTime))
+                if !Task.isCancelled { sceneNote = nil }
+            }
+            .onChange(of: model.hasEnded) { _, hasEnded in if hasEnded { findNext() } }
+            .onChange(of: isOccupied) { _, isOccupied in if isOccupied { upNext = nil } }
             .onChange(of: fetchesPictures) { _, fetches in thumbnails.isPaused = !fetches }
             .sensoryFeedback(.impact, trigger: isHurrying) { _, isHurrying in isHurrying }
             .sensoryFeedback(.impact, trigger: isCancelling)
@@ -283,6 +307,35 @@ struct PlayerView: View {
         // A sheet would outlive the screen that shows it.
         panel = nil
         play(next)
+    }
+
+    /// By the order of the list, so that it is the one below in there.
+    private func findNext() {
+        guard playback.playsNext, case .smb = item.source, !isOccupied else { return }
+        let url = item.url.deletingLastPathComponent()
+        guard folder.isLoaded(url) else {
+            return folder.load(url, serverID: item.source.serverID, options: item.options) {
+                if folder.isLoaded(url) { offerNext() }
+            }
+        }
+        offerNext()
+    }
+
+    private func offerNext() {
+        guard !isOccupied else { return }
+        let videos = playback.listRules.arranged(folder.entries, history: watched.history, current: item.source)
+        guard let place = videos.firstIndex(where: { $0.source == item.source }), place + 1 < videos.count else { return }
+        upNext = videos[place + 1].playItem(options: item.options)
+    }
+
+    private func saveScene() {
+        guard !isSavingScene else { return }
+        isSavingScene = true
+        let visible = pictureFrame.visible(zoom), aspect = model.pictureAspect
+        Task {
+            sceneNote = await SceneSaver.save(from: model, visible: visible, aspect: aspect)
+            isSavingScene = false
+        }
     }
 
     private func toggle(_ next: Panel) { withAnimation(.snappy) { panel = panel == next ? nil : next } }
@@ -565,7 +618,14 @@ struct PlayerView: View {
                 .padding(.horizontal, 48)
                 .accessibilityLabel("\(skips.seconds)초 \(skips.isForward ? "앞으로" : "뒤로")")
         }
-        if showsZoom, !isHurrying {
+        if let sceneNote {
+            Label(sceneNote.text, systemImage: sceneNote.symbol)
+                .font(.subheadline.weight(.medium))
+                .touchNote()
+                .frame(maxHeight: .infinity, alignment: .top)
+                .padding(.top, showControls ? 68 : 16)
+        }
+        if showsZoom, !isHurrying, sceneNote == nil {
             Label("\(Double(zoom.scale).formatted(.number.precision(.fractionLength(1))))배", systemImage: "magnifyingglass")
                 .font(.headline.monospacedDigit())
                 .touchNote()
@@ -694,6 +754,9 @@ struct PlayerView: View {
                 HStack(spacing: 10) {
                     if !tags.isEmpty { tagsButton }
                     Spacer(minLength: 0)
+                    Button { act(saveScene) } label: { Image(systemName: "camera") }
+                        .buttonStyle(GlassCircleStyle())
+                        .accessibilityLabel("지금 장면을 사진 앱에 저장")
                     if case .smb = item.source { videosButton }
                     Button { act(addTag) } label: {
                         Image(systemName: "bookmark").symbolEffect(.bounce, value: reducesMotion ? 0 : savedCount)

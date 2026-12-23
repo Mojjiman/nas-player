@@ -8,7 +8,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.5.1"
+    MARKETING_VERSION: "0.6.0"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   NasPlayer:
@@ -37,6 +37,7 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        NSPhotoLibraryAddUsageDescription: 재생 중에 저장한 장면을 사진 앱에 넣을 때 씁니다.
         NSLocalNetworkUsageDescription: NAS 공유 폴더와 Stash의 영상을 재생할 때 씁니다.
     settings:
       base:

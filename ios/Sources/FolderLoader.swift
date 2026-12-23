@@ -11,8 +11,11 @@ struct FolderEntry: Identifiable, Hashable {
     /// Names the folder in saved pictures. The first server's folders go by their path alone, as before.
     var folderKey: String { serverID == NASServer.firstID ? url.path : serverID + url.path }
 
+    /// Of a video.
+    var source: VideoSource { .nas(path: url.path, serverID: serverID) }
+
     func playItem(options: [String: Any]) -> PlayItem {
-        PlayItem(title: name, url: url, options: options, source: .nas(path: url.path, serverID: serverID))
+        PlayItem(title: name, url: url, options: options, source: source)
     }
 }
 
@@ -32,6 +35,8 @@ final class FolderLoader: NSObject, ObservableObject, VLCMediaDelegate {
     private var media: VLCMedia?
     private var finished: (() -> Void)?
     private var absence: AbsenceWatch?
+
+    func isLoaded(_ url: URL) -> Bool { self.url == url && state == .loaded }
 
     /// `finished` is called once, whether or not the folder could be read.
     func load(

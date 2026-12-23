@@ -101,6 +101,11 @@ enum AppConfig {
 
     /// Practically without a limit: there a full HD picture shows about 20 of its pixels side by side.
     static let maxZoom: CGFloat = 100
+    /// A saved scene is at least this many pixels wide.
+    static let sceneLeastWidth: CGFloat = 1280
+    static let sceneNoteTime: TimeInterval = 2
+    /// The next video starts by itself after this many seconds.
+    static let nextVideoDelay = 5
     /// How long the scale stays on the screen after pinching.
     static let zoomNoteTime: TimeInterval = 0.8
     /// Letting go this close to the fitting or the filling size snaps to it.

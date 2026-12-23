@@ -94,7 +94,11 @@ struct FolderView: View {
     let play: (PlayItem) -> Void
     @EnvironmentObject private var settings: ServerSettings
     @EnvironmentObject private var thumbnails: ThumbnailStore
+    @EnvironmentObject private var playback: PlaybackSettings
+    @EnvironmentObject private var watched: HistoryStore
     @StateObject private var loader = FolderLoader()
+    /// In the chosen order. Kept, because reading the dates out of many names takes a while.
+    @State private var videos: [FolderEntry] = []
     @State private var search = ""
     @State private var opened: FolderEntry?
     @State private var choosing: FolderEntry?
@@ -102,13 +106,16 @@ struct FolderView: View {
 
     private var options: [String: Any] { settings.smbOptions(serverID: folder.serverID) }
 
-    private var entries: [FolderEntry] {
-        search.isEmpty ? loader.entries : loader.entries.filter { $0.name.localizedCaseInsensitiveContains(search) }
+    private func found(in entries: [FolderEntry]) -> [FolderEntry] {
+        search.isEmpty ? entries : entries.filter { $0.name.localizedCaseInsensitiveContains(search) }
     }
 
+    private func arrange() { videos = playback.listRules.arranged(loader.entries, history: watched.history) }
+
     var body: some View {
-        let folders = entries.filter(\.isFolder)
-        let videos = entries.filter { !$0.isFolder }
+        let folders = found(in: loader.entries.filter(\.isFolder))
+        let videos = found(in: self.videos)
+        let hidden = loader.entries.count { !$0.isFolder } - self.videos.count
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 if case .failed(let message) = loader.state {
@@ -121,6 +128,11 @@ struct FolderView: View {
                             item: video.playItem(options: options), order: folders.count + order, play: play)
                     }
                 }
+                if playback.hidesWatched, hidden > 0, search.isEmpty {
+                    Button("다 본 영상 \(hidden)개 보이기") { playback.hidesWatched = false }
+                        .font(.subheadline)
+                        .frame(maxWidth: .infinity)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
@@ -130,7 +142,7 @@ struct FolderView: View {
             if loader.state == .loading { ProgressView() }
             if loader.state == .loaded, loader.entries.isEmpty {
                 ContentUnavailableView("빈 폴더", systemImage: "folder")
-            } else if loader.state == .loaded, entries.isEmpty {
+            } else if loader.state == .loaded, !search.isEmpty, folders.isEmpty, videos.isEmpty {
                 ContentUnavailableView.search(text: search)
             }
         }
@@ -139,6 +151,10 @@ struct FolderView: View {
         .onChange(of: loader.state) { _, state in
             if state == .loaded { thumbnails.wasListed(folder, entries: loader.entries) }
         }
+        .onChange(of: loader.entries) { arrange() }
+        .onChange(of: playback.listRules) { arrange() }
+        .onChange(of: watched.history) { arrange() }
+        .toolbar { VideoListMenu() }
         .navigationTitle(folder.name)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "이 폴더에서 찾기")

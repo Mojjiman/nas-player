@@ -6,11 +6,20 @@ struct VideoPanel: View {
     let item: PlayItem
     let play: (PlayItem) -> Void
     let close: () -> Void
+    @EnvironmentObject private var playback: PlaybackSettings
+    @EnvironmentObject private var watched: HistoryStore
+    /// In the chosen order. Kept: the player draws this again with every change of the time, and a video must
+    /// not disappear from the list while it is being looked at.
+    @State private var entries: [FolderEntry] = []
 
     private var folderURL: URL { item.url.deletingLastPathComponent() }
 
+    private func arrange() {
+        entries = playback.listRules.arranged(folder.entries, history: watched.history, current: item.source)
+    }
+
     var body: some View {
-        let videos = folder.entries.filter { !$0.isFolder }.map { $0.playItem(options: item.options) }
+        let videos = entries.map { $0.playItem(options: item.options) }
         let current = videos.firstIndex { $0.source == item.source }
         VStack(spacing: 0) {
             HStack(spacing: 0) {
@@ -19,6 +28,7 @@ struct VideoPanel: View {
                 Spacer(minLength: 8)
                 step("backward.end.fill", "이전 영상", to: current.map { $0 - 1 }, of: videos)
                 step("forward.end.fill", "다음 영상", to: current.map { $0 + 1 }, of: videos)
+                VideoListMenu()
                 Button(action: close) { Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle()) }
                     .buttonStyle(.plain)
                     .accessibilityLabel("영상 목록 닫기")
@@ -38,16 +48,16 @@ struct VideoPanel: View {
                 .scrollContentBackground(.hidden)
                 .overlay { state(isEmpty: videos.isEmpty) }
                 .onAppear { list.scrollTo(item.source, anchor: .center) }
-                .onChange(of: folder.state) { _, state in
-                    if state == .loaded { list.scrollTo(item.source, anchor: .center) }
-                }
+                .onChange(of: entries) { list.scrollTo(item.source, anchor: .center) }
             }
         }
         .onAppear {
-            var needsLoading = folder.url != folderURL
-            if case .failed = folder.state { needsLoading = true }
-            if needsLoading { load() }
+            if folder.isLoaded(folderURL) { arrange() } else { load() }
         }
+        .onChange(of: folder.state) { _, state in
+            if state == .loaded { arrange() }
+        }
+        .onChange(of: playback.listRules) { arrange() }
     }
 
     private func load() { folder.load(folderURL, serverID: item.source.serverID, options: item.options) }
