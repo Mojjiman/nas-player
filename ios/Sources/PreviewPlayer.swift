@@ -33,8 +33,9 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     private var reopens = 0
     /// The last drag ended while a picture was overdue.
     private var isSuspect = false
-    /// Stays on for the rest of the video once hardware decoding got stuck.
-    private var usesSoftware = false
+    /// Two hardware decoders at once are suspected of blocking each other. A preview that gets stuck
+    /// changes to the other kind.
+    private var usesSoftware = true
 
     private struct Jump {
         let targetMs: Int32
@@ -171,7 +172,7 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             }
         }
         forgetPlayer()
-        usesSoftware = true
+        usesSoftware.toggle()
     }
 
     private func isStuck(at now: Date) -> Bool {
@@ -278,8 +279,11 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         let waited = Date().timeIntervalSince(jump.sentAt)
         let offBy = abs(Int(player.time.intValue) - Int(jump.targetMs))
         return waited > AppConfig.previewLandedTime
-            && offBy < Int(AppConfig.seekToleranceMs) + Int(waited * 1000)
+            && offBy < Int(AppConfig.seekToleranceMs) + Self.played(in: waited)
     }
+
+    /// How far the video can have got by itself, in milliseconds.
+    private static func played(in seconds: TimeInterval) -> Int { Int(seconds * 1000 * Double(AppConfig.previewRate)) }
 
     private func isDecoding(since jump: Jump) -> Bool {
         guard let counts = player?.media?.statistics else { return false }
@@ -320,6 +324,7 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     private func timeChanged() {
         guard let player else { return }
         if !isOpen, isDragging { report.openAfter = Date().timeIntervalSince(report.beganAt) }
+        if !isOpen { player.rate = AppConfig.previewRate }
         isOpen = true
         // The finger (or the need) was gone before the stream had opened.
         guard timer != nil else {
@@ -331,7 +336,9 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
               Date().timeIntervalSince(jump.sentAt) > AppConfig.previewSettleTime else { return }
         let landed = player.time.intValue
         guard landed > 0 else { return }
-        if abs(landed - jump.targetMs) > AppConfig.seekToleranceMs, jump.tries < AppConfig.previewTries {
+        let offBy = Int(landed) - Int(jump.targetMs)
+        let played = Self.played(in: Date().timeIntervalSince(jump.sentAt))
+        if offBy < -Int(AppConfig.seekToleranceMs) || offBy > Int(AppConfig.seekToleranceMs) + played, jump.tries < AppConfig.previewTries {
             map?.add(position: jump.position, ms: landed)
             jump.position = Self.safe(map?.position(forMs: jump.targetMs) ?? jump.position)
             jump.sentAt = Date()

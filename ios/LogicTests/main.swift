@@ -140,6 +140,23 @@ check(SwipeSeek.isNoticeable(from: 10, to: 30, marks: [20], lengthMs: 100), "태
 check(!SwipeSeek.isNoticeable(from: 10, to: 15, marks: [20], lengthMs: 100), "아무것도 지나지 않을 때")
 check(SwipeSeek.isNoticeable(from: 90, to: 100, marks: [], lengthMs: 100), "끝에 닿을 때")
 
+/// A flick that arrives in only a few events; the first can come long after the finger touched the screen.
+func flick(_ points: Double, seconds: Double, events: Int, lengthMs: Double) -> Double {
+    var seek = SwipeSeek(fromMs: 0, lengthMs: lengthMs, at: 10)!
+    for n in 1...events {
+        let share = Double(n) / Double(events)
+        seek.move(step: points / Double(events), total: points * share, x: 300, width: 874, at: 10 + seconds * share)
+    }
+    return seek.ms
+}
+let minute = 60_000.0
+for events in 1...4 {
+    let quick = flick(400, seconds: 0.3, events: events, lengthMs: hours)
+    check(quick > 30 * minute && quick < 0.5 * hours, "\(events)번 만에 끝난 빠른 밀기도 크게 간다: \(quick / minute)분")
+    let less = flick(320, seconds: 0.5, events: events, lengthMs: hours)
+    check(less > 5 * minute && less < quick, "조금 느리면 덜 간다: \(less / minute)분")
+}
+
 // NAS folders. The JSON is what 0.2.2 wrote.
 do {
     let old = #"{"videos":[{"source":{"smb":{"path":"/share/a.ts"}},"title":"a","lengthMs":10,"positionMs":5,"openedAt":0}],"version":1}"#

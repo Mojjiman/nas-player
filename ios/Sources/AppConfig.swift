@@ -39,12 +39,15 @@ enum AppConfig {
     static let swipeEdgeShare = 0.02
     static let swipeHoldInterval: TimeInterval = 1.0 / 30
 
+    static let turnDelay: TimeInterval = 0.1
+    static let turnTries = 4
+
     static let maxZoom: CGFloat = 6
     /// Letting go this close to the fitting or the filling size snaps to it.
     static let zoomSnap: CGFloat = 0.1
 
     static let previewWidth: CGFloat = 224
-    static let previewCachingMilliseconds = 300
+    static let previewCachingMilliseconds = 150
     static let previewCheckInterval: TimeInterval = 0.1
     /// VLC counts shown pictures only about every 0.25 s, so right after a jump the count still
     /// grows by pictures from before it.
@@ -66,15 +69,16 @@ enum AppConfig {
     static let previewReopens = 3
     /// Playing at the right place for this long counts as showing it, whatever VLC's counter says.
     static let previewLandedTime: TimeInterval = 0.7
-    /// Software decoding, in case two hardware decoders at once get in each other's way. Leaving out
-    /// deblocking and the pictures no other one needs keeps it cheap.
+    /// Decoding in software. Leaving out deblocking and the pictures no other one needs keeps it cheap.
     static let previewSoftwareOptions = [
         ":codec=avcodec,none", ":avcodec-hw=none", ":avcodec-skiploopfilter=3", ":avcodec-skip-frame=1",
     ]
     /// With the controls hidden for this long the preview gives its connection back.
     static let previewIdleTime: TimeInterval = 60
     /// A knob that rests this long gets a still picture.
-    static let previewHoldTime: TimeInterval = 1.2
+    static let previewHoldTime: TimeInterval = 0.6
+    /// After a jump VLC waits, at playing speed, for the next key frame. Playing faster shortens that.
+    static let previewRate: Float = 2
 
     static let historyFileName = "history.json"
     static let maxHistory = 200

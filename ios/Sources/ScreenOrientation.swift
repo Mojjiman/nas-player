@@ -20,7 +20,12 @@ enum ScreenOrientation {
         request(.portrait)
     }
 
+    /// Counts the requests, so that a late retry does not undo a newer one.
+    private static var latest = 0
+
     private static func request(_ mask: UIInterfaceOrientationMask) {
+        latest += 1
+        let number = latest
         for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
             for window in scene.windows {
                 var controller = window.rootViewController
@@ -29,8 +34,24 @@ enum ScreenOrientation {
                     controller = current.presentedViewController
                 }
             }
+            turn(scene, to: mask, number, triesLeft: AppConfig.turnTries)
+        }
+    }
+
+    /// While the player is still opening, iOS can go by the old orientations and refuse.
+    private static func turn(
+        _ scene: UIWindowScene, to mask: UIInterfaceOrientationMask, _ number: Int, triesLeft: Int
+    ) {
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(AppConfig.turnDelay))
+            let now = scene.effectiveGeometry.interfaceOrientation
+            guard number == latest, now == .unknown || !mask.contains(.init(rawValue: 1 << UInt(now.rawValue))) else { return }
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
-                AppLog.shared.add("화면을 돌리지 못했습니다: \(error.localizedDescription)")
+                let reason = error.localizedDescription
+                Task { @MainActor in
+                    guard triesLeft <= 1 else { return turn(scene, to: mask, number, triesLeft: triesLeft - 1) }
+                    AppLog.shared.add("화면을 돌리지 못했습니다: \(reason)")
+                }
             }
         }
     }

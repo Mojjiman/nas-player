@@ -13,7 +13,8 @@ struct PictureGestures: UIViewRepresentable {
     let pinchEnded: () -> Void
     /// What a drag in this direction does; nil when nothing.
     let dragKind: (_ isHorizontal: Bool) -> Drag?
-    let dragged: (Drag, _ step: CGSize, _ total: CGSize, _ at: CGPoint) -> Void
+    /// `since` is when the finger came down, in system uptime.
+    let dragged: (Drag, _ step: CGSize, _ total: CGSize, _ at: CGPoint, _ since: TimeInterval) -> Void
     let dragEnded: (Drag, _ isCompleted: Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -38,7 +39,11 @@ struct PictureGestures: UIViewRepresentable {
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var actions: PictureGestures
         private var drag: Drag?
-        private var lastTranslation = CGPoint.zero
+        private var lastTotal = CGSize.zero
+        private var touchedAt: TimeInterval = 0
+        private var touchedPoint = CGPoint.zero
+        /// Movement from before the drag began that UIKit left out.
+        private var missed = CGSize.zero
         private var lastMiddle = CGPoint.zero
 
         init(_ actions: PictureGestures) { self.actions = actions }
@@ -68,27 +73,57 @@ struct PictureGestures: UIViewRepresentable {
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
-            let velocity = pan.velocity(in: pan.view)
-            drag = actions.dragKind(abs(velocity.x) > abs(velocity.y))
+            // A quick flick has so few events that its velocity can still be zero here.
+            var way = moved(pan)
+            if way == .zero {
+                let velocity = pan.velocity(in: pan.view)
+                way = CGSize(width: velocity.x, height: velocity.y)
+            }
+            drag = actions.dragKind(abs(way.width) > abs(way.height))
             return drag != nil
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            if gestureRecognizer is UIPanGestureRecognizer, gestureRecognizer.numberOfTouches == 0 {
+                touchedAt = touch.timestamp
+                touchedPoint = touch.location(in: gestureRecognizer.view)
+            }
+            return true
+        }
+
+        /// From where the finger came down.
+        private func moved(_ pan: UIPanGestureRecognizer) -> CGSize {
+            let point = pan.location(in: pan.view)
+            return CGSize(width: point.x - touchedPoint.x, height: point.y - touchedPoint.y)
         }
 
         @objc func pan(_ recognizer: UIPanGestureRecognizer) {
             guard let drag else { return }
-            let total = recognizer.translation(in: recognizer.view)
             switch recognizer.state {
-            case .began, .changed:
-                if recognizer.state == .began { lastTranslation = .zero }
-                actions.dragged(
-                    drag, CGSize(width: total.x - lastTranslation.x, height: total.y - lastTranslation.y),
-                    CGSize(width: total.x, height: total.y), recognizer.location(in: recognizer.view))
-                lastTranslation = total
+            case .began:
+                lastTotal = .zero
+                missed = recognizer.translation(in: recognizer.view) == .zero ? moved(recognizer) : .zero
+                report(recognizer, drag)
+            case .changed:
+                report(recognizer, drag)
             case .ended, .cancelled, .failed:
+                // The last stretch of a flick can come with the finger already lifted.
+                if recognizer.state == .ended { report(recognizer, drag) }
                 actions.dragEnded(drag, recognizer.state == .ended)
                 self.drag = nil
             default:
                 break
             }
+        }
+
+        private func report(_ recognizer: UIPanGestureRecognizer, _ drag: Drag) {
+            let way = recognizer.translation(in: recognizer.view)
+            let total = CGSize(width: way.x + missed.width, height: way.y + missed.height)
+            guard total != lastTotal else { return }
+            actions.dragged(
+                drag, CGSize(width: total.width - lastTotal.width, height: total.height - lastTotal.height),
+                total, recognizer.location(in: recognizer.view), touchedAt)
+            lastTotal = total
         }
     }
 }

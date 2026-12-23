@@ -99,8 +99,11 @@ struct SeekPreview: View {
                 .overlay {
                     if !preview.hasPicture {
                         Color.black
-                        if let placeholder { Image(uiImage: placeholder).resizable().scaledToFill().opacity(0.4) }
-                        if !preview.hasGivenUp { ProgressView() }
+                        if let placeholder {
+                            Image(uiImage: placeholder).resizable().scaledToFill().opacity(0.6)
+                        } else if !preview.hasGivenUp {
+                            ProgressView()
+                        }
                     }
                 }
                 .clipShape(.rect(cornerRadius: 12))

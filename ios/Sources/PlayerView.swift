@@ -169,7 +169,7 @@ struct PlayerView: View {
                 }
                 return .pan
             },
-            dragged: { drag, step, total, finger in
+            dragged: { drag, step, total, finger, since in
                 switch drag {
                 case .pan:
                     var moved = zoom
@@ -177,7 +177,7 @@ struct PlayerView: View {
                     moved.offset.height += step.height
                     zoom = pictureFrame.clamped(moved)
                 case .seek:
-                    if swipe == nil { beginSwipe() }
+                    if swipe == nil { beginSwipe(at: since) }
                     changeSwipe {
                         $0.move(
                             step: step.width, total: total.width, x: finger.x, width: screen.width,
@@ -214,10 +214,10 @@ struct PlayerView: View {
         withAnimation { zoom = value ? filled : PictureZoom() }
     }
 
-    private func beginSwipe() {
+    /// Counted from when the finger came down: a flick can be over after two or three events.
+    private func beginSwipe(at time: TimeInterval) {
         swipe = SwipeSeek(
-            fromMs: Double(model.positionMs), lengthMs: Double(model.lengthMs),
-            at: ProcessInfo.processInfo.systemUptime)
+            fromMs: Double(model.positionMs), lengthMs: Double(model.lengthMs), at: time)
         // A finger resting at the edge sends no events.
         swipeHold = Task { @MainActor in
             while !Task.isCancelled {
