@@ -83,6 +83,8 @@ struct StatsPanel: View {
 /// The picture above the slider with the time under it.
 struct SeekPreview: View {
     @ObservedObject var preview: PreviewPlayer
+    /// Shown dimmed until the first preview picture is there.
+    let placeholder: UIImage?
     let ms: Int32
     /// Where the video is now, to show how far the jump goes.
     let fromMs: Int32
@@ -91,12 +93,13 @@ struct SeekPreview: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            VideoSurface(view: preview.surface)
+            BorrowedSurface(view: preview.surface)
                 .frame(width: AppConfig.previewWidth, height: AppConfig.previewWidth * 9 / 16)
                 .background(.black)
                 .overlay {
                     if !preview.hasPicture {
                         Color.black
+                        if let placeholder { Image(uiImage: placeholder).resizable().scaledToFill().opacity(0.4) }
                         ProgressView()
                     }
                 }
@@ -117,4 +120,30 @@ struct VideoSurface: UIViewRepresentable {
     let view: UIView
     func makeUIView(context: Context) -> UIView { view }
     func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
+/// Shows a view that also has another place on the screen; the place made last has it.
+struct BorrowedSurface: UIViewRepresentable {
+    let view: UIView
+
+    func makeUIView(context: Context) -> Host { Host(view) }
+    func updateUIView(_ uiView: Host, context: Context) {}
+
+    final class Host: UIView {
+        private let guest: UIView
+
+        init(_ guest: UIView) {
+            self.guest = guest
+            super.init(frame: .zero)
+            addSubview(guest)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("코드로만 만든다") }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if guest.superview === self, !bounds.isEmpty { guest.frame = bounds }
+        }
+    }
 }

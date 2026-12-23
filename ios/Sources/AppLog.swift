@@ -5,6 +5,8 @@ import MobileVLCKit
 final class AppLog: ObservableObject {
     static let shared = AppLog()
     @Published private(set) var lines: [String] = []
+    /// Apart from `lines`: VLC warns so often that the app's own lines would be gone within seconds.
+    @Published private(set) var vlcLines: [String] = []
     private let formatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -12,12 +14,16 @@ final class AppLog: ObservableObject {
         return formatter
     }()
 
-    func add(_ text: String) {
+    func add(_ text: String) { add(text, to: \.lines) }
+
+    func addVLC(_ text: String) { add(text, to: \.vlcLines) }
+
+    private func add(_ text: String, to list: ReferenceWritableKeyPath<AppLog, [String]>) {
         let clean = Self.redact(text)
         DispatchQueue.main.async {
-            self.lines.append("\(self.formatter.string(from: Date())) \(clean)")
-            let extra = self.lines.count - AppConfig.maxLogLines
-            if extra > 0 { self.lines.removeFirst(extra) }
+            self[keyPath: list].append("\(self.formatter.string(from: Date())) \(clean)")
+            let extra = self[keyPath: list].count - AppConfig.maxLogLines
+            if extra > 0 { self[keyPath: list].removeFirst(extra) }
         }
     }
 
@@ -35,6 +41,6 @@ final class VLCLogBridge: NSObject, VLCLogging {
     var level: VLCLogLevel = VLCLogLevel(rawValue: 2)!
 
     func handleMessage(_ message: String, logLevel level: VLCLogLevel, context: VLCLogContext?) {
-        AppLog.shared.add("[vlc\(level.rawValue) \(context?.module ?? "-")] \(message)")
+        AppLog.shared.addVLC("[vlc\(level.rawValue) \(context?.module ?? "-")] \(message)")
     }
 }

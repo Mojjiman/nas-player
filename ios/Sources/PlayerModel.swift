@@ -69,6 +69,7 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     private var statedLengthMs: Int32 = 0
     private var rateIsApplied = false
     private var lengthIsUnknowable = false
+    private var probeIsDone = false
 
     private struct PendingSeek {
         let targetMs: Int32
@@ -85,6 +86,11 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     var isAtUserPosition: Bool { startMs == nil && positionMs > 0 }
     /// Turns times into positions for the preview, the same way seeking does.
     var seekMap: TimeMap? { statedLengthMs > 0 ? TimeMap(lengthMs: statedLengthMs) : timeMap }
+
+    /// The video runs and nothing else is being read for it: time for the preview to get ready.
+    var isSettled: Bool {
+        isAtUserPosition && !isWaiting && !hasEnded && !hasFailed && lengthMs > 0 && (statedLengthMs > 0 || probeIsDone)
+    }
 
     func start(_ item: PlayItem, fromMs startMs: Int32?, rate: Double) {
         do {
@@ -215,6 +221,7 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         if timeMap == nil, item.knownLengthMs > 0 { timeMap = TimeMap(lengthMs: item.knownLengthMs) }
         guard probe == nil, player.time.intValue >= AppConfig.lengthProbeAfterMs else { return }
         probe = LengthProbe(item) { [weak self] map in
+            self?.probeIsDone = true
             if let map { self?.timeMap = map }
             // Then there is no way to get to the start place either; do not wait for it.
             if self?.timeMap == nil {

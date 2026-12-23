@@ -15,6 +15,8 @@ struct PlayerView: View {
     @State private var showMenu = false
     /// The time under the finger, while the slider or the picture is being dragged.
     @State private var scrubbing: Double?
+    /// The picture from the lists, until the preview has its own.
+    @State private var thumbnail: UIImage?
     @State private var swipe: SwipeSeek?
     @State private var swipeHold: Task<Void, Never>?
     /// Changes when a swipe passes a tag or reaches an end, for a light tick.
@@ -37,6 +39,8 @@ struct PlayerView: View {
 
     private var isLandscape: Bool { screen.width > screen.height }
 
+    private var needsPreview: Bool { showControls && model.isSettled }
+
     /// While true the controls stay on the screen.
     private var holdsControls: Bool {
         scrubbing != nil || showMenu || selectedTag != nil || renaming != nil || model.hasEnded || model.hasFailed
@@ -44,6 +48,12 @@ struct PlayerView: View {
 
     var body: some View {
         ZStack {
+            // VLC draws only into a view that is on the screen; the black hides it until a drag shows it.
+            if scrubbing == nil {
+                BorrowedSurface(view: preview.surface)
+                    .frame(width: AppConfig.previewWidth, height: AppConfig.previewWidth * 9 / 16)
+                    .accessibilityHidden(true)
+            }
             Color.black.ignoresSafeArea()
             VideoSurface(view: model.surface)
                 .scaleEffect(zoom.scale)
@@ -67,6 +77,22 @@ struct PlayerView: View {
             preview.stop()
             model.stop()
             ScreenOrientation.release()
+        }
+        .onChange(of: needsPreview) { _, isNeeded in
+            if isNeeded {
+                preview.warmUp(item, map: model.seekMap, ms: model.positionMs)
+            } else {
+                preview.rest()
+            }
+        }
+        .task(id: showControls || scrubbing != nil) {
+            guard !showControls, scrubbing == nil else { return }
+            try? await Task.sleep(for: .seconds(AppConfig.previewIdleTime))
+            if !Task.isCancelled { preview.closeIfIdle() }
+        }
+        .task { thumbnail = await thumbnails.storedPicture(for: item.source) }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            preview.closeIfIdle()
         }
         .onChange(of: model.pictureAspect) { turnToFit() }
         .onChange(of: model.lengthMs) { _, length in
@@ -378,7 +404,7 @@ struct PlayerView: View {
             let knob = inset + share * (area.size.width - 2 * inset)
             // The glass frame adds its padding to the picture.
             let half = AppConfig.previewWidth / 2 + 8
-            SeekPreview(preview: preview, ms: Int32(ms), fromMs: model.positionMs)
+            SeekPreview(preview: preview, placeholder: thumbnail, ms: Int32(ms), fromMs: model.positionMs)
                 .fixedSize()
                 .position(
                     x: min(max(knob, half), max(half, area.size.width - half)),

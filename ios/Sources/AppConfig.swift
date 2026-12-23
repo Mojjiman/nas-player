@@ -55,6 +55,11 @@ enum AppConfig {
     /// Longer than `seekSettleTime`: a stale time would send the preview to a wrong place.
     static let previewSettleTime: TimeInterval = 0.4
     static let previewTries = 3
+    /// A jump shorter than this cannot be told from normal playback by the time VLC reports.
+    static let previewShortJumpMs: Int32 = 5000
+    static let previewWarmTimeout: TimeInterval = 5
+    /// With the controls hidden for this long the preview gives its connection back.
+    static let previewIdleTime: TimeInterval = 60
     /// A knob that rests this long gets a still picture.
     static let previewHoldTime: TimeInterval = 1.2
 
@@ -73,6 +78,7 @@ enum AppConfig {
     static let posterScene = CGRect(x: 59, y: 504, width: 882, height: 492)
     /// The second choice: these often have a blurred strip on one side.
     static let fanartSuffix = "-fanart.jpg"
+    static let quickTasksAtOnce = 3
     static let pictureCopyTimeout: TimeInterval = 5
     static let thumbnailFolderName = "thumbnails"
     static let thumbnailLengthsFileName = "lengths.json"

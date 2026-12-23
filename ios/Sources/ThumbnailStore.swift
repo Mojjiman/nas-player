@@ -29,13 +29,12 @@ final class ThumbnailStore: ObservableObject {
     private var waiting: [Waiter] = []
     /// Rows still without their picture, whether or not they are in the queue at this moment.
     private var missingPictures = 0
-    private var isCopying = false
+    private var quickTasks = 0
     private var isOpeningVideo = false
     /// VLC's thumbnailer does not keep itself alive while it works.
     private var grabber: FrameGrabber?
-    private var copier: FileCopier?
+    private var copiers: [URL: FileCopier] = [:]
     private var probe: LengthProbe?
-    private var lister: FolderLoader?
 
     /// Quick work is copying a picture or listing a folder.
     private enum Work { case quick, frame, length }
@@ -81,6 +80,9 @@ final class ThumbnailStore: ObservableObject {
         stale.remove(key)
         return await inTurn(.frame, order, key) { await self.grab(item, key) }
     }
+
+    /// Never asks the server.
+    func storedPicture(for source: VideoSource) async -> UIImage? { await stored(Self.key(source)) }
 
     /// Only for rows on the screen, and only after their pictures.
     func measureLength(of item: PlayItem, order: Int) async {
@@ -239,11 +241,9 @@ final class ThumbnailStore: ObservableObject {
         defer { endTurn(.quick) }
         guard !Task.isCancelled else { return nil }
         let loader = FolderLoader()
-        lister = loader
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             loader.load(url, options: options) { done.resume() }
         }
-        lister = nil
         return loader.state == .loaded ? loader.entries : nil
     }
 
@@ -276,11 +276,11 @@ final class ThumbnailStore: ObservableObject {
     /// waits for the slow work of opening a video, which starts only when no copy is left to do.
     private func giveTurn() {
         guard !isPaused else { return }
-        if !isCopying, let turn = takeNext(.quick) {
-            isCopying = true
+        while quickTasks < AppConfig.quickTasksAtOnce, let turn = takeNext(.quick) {
+            quickTasks += 1
             turn.resume(returning: true)
         }
-        guard !isCopying, !isOpeningVideo else { return }
+        guard quickTasks == 0, !isOpeningVideo else { return }
         if let turn = takeNext(.frame) ?? (missingPictures == 0 ? takeNext(.length) : nil) {
             isOpeningVideo = true
             turn.resume(returning: true)
@@ -293,7 +293,7 @@ final class ThumbnailStore: ObservableObject {
     }
 
     private func endTurn(_ work: Work) {
-        if work == .quick { isCopying = false } else { isOpeningVideo = false }
+        if work == .quick { quickTasks -= 1 } else { isOpeningVideo = false }
         giveTurn()
     }
 
@@ -324,9 +324,9 @@ final class ThumbnailStore: ObservableObject {
         guard let url = PlayItem.pictureURL(beside: item.url, suffix: suffix) else { return nil }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
         let isDone: Bool = await withCheckedContinuation { done in
-            copier = FileCopier(url, options: item.options, to: file) { done.resume(returning: $0) }
+            copiers[file] = FileCopier(url, options: item.options, to: file) { done.resume(returning: $0) }
         }
-        copier = nil
+        copiers[file] = nil
         if !isDone { AppLog.shared.add("영상 옆 그림을 제때 받지 못했습니다: \(item.title)") }
         // VLC ends the same way for a missing picture; it just leaves no file.
         guard FileManager.default.fileExists(atPath: file.path) else { return nil }

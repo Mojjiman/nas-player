@@ -2,16 +2,22 @@ import MobileVLCKit
 import UIKit
 
 /// The small picture shown while dragging: a second, silent player on the same video that jumps
-/// after the finger. It opens on the first drag and waits, paused, for the next one.
+/// after the finger. It opens when the controls appear, so that the first drag already finds it
+/// ready, and waits, paused, in between.
 final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
+    /// Stays true between drags: the last picture is better than none.
     @Published private(set) var hasPicture = false
 
-    let surface = UIView()
+    /// VLC needs a size from the start, also before the first drag shows this view.
+    let surface = UIView(frame: CGRect(
+        x: 0, y: 0, width: AppConfig.previewWidth, height: AppConfig.previewWidth * 9 / 16))
     private var player: VLCMediaPlayer?
     private var item: PlayItem?
     /// A copy: what the hurried jumps here report must not disturb the map used for real seeking.
     private var map: TimeMap?
+    /// Runs during a drag and while getting ready.
     private var timer: Timer?
+    private var isDragging = false
     private var targetMs: Int32 = 0
     private var isOpen = false
     private var jump: Jump?
@@ -21,11 +27,13 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
 
     private struct Jump {
         let targetMs: Int32
+        /// Where the player was before.
+        let fromMs: Int32
         var position: Double
         var sentAt = Date()
         var tries = 1
         var hasLanded = false
-        /// nil until the pictures from before the jump are counted.
+        /// nil until VLC reports a time from the new place: pictures up to then are from the old one.
         var shownBefore: Int32?
         var hasShown = false
     }
@@ -44,14 +52,36 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         }
     }
 
+    /// Opens the video at the place being watched and shows one picture there.
+    func warmUp(_ item: PlayItem, map: TimeMap?, ms: Int32) {
+        guard !isDragging else { return }
+        self.item = item
+        self.map = map
+        targetMs = ms
+        jump = nil
+        brokenMs = nil
+        startTimer()
+    }
+
+    /// The main video needs the network, or nobody is about to drag.
+    func rest() {
+        guard !isDragging else { return }
+        stopTimer()
+        if player?.isPlaying == true { player?.pause() }
+    }
+
     func begin(_ item: PlayItem, map: TimeMap?) {
         self.item = item
         self.map = map
-        hasPicture = false
+        isDragging = true
         jump = nil
         brokenMs = nil
         report = Report()
         if isOpen { report.openAfter = 0 }
+        startTimer()
+    }
+
+    private func startTimer() {
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: AppConfig.previewCheckInterval, repeats: true) { [weak self] _ in
             self?.tick()
@@ -60,18 +90,30 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         timer.map { RunLoop.main.add($0, forMode: .common) }
     }
 
+    private func stopTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+
     func show(ms: Int32) { targetMs = ms }
 
     func end() {
-        if timer != nil { AppLog.shared.add(report.text) }
-        timer?.invalidate()
-        timer = nil
-        if player?.isPlaying == true { player?.pause() }
+        guard isDragging else { return }
+        AppLog.shared.add(report.text)
+        isDragging = false
+        rest()
+    }
+
+    /// Gives the connection back, unless a drag is using it.
+    func closeIfIdle() {
+        guard !isDragging, player != nil else { return }
+        stop()
+        AppLog.shared.add("미리보기를 닫음")
     }
 
     func stop() {
-        timer?.invalidate()
-        timer = nil
+        isDragging = false
+        stopTimer()
         close()
     }
 
@@ -81,6 +123,7 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         player?.drawable = nil
         player = nil
         isOpen = false
+        hasPicture = false
     }
 
     private func open() {
@@ -112,13 +155,15 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         if jump != nil { countPictures() }
         if let jump {
             let waited = Date().timeIntervalSince(jump.sentAt)
+            if !isDragging, jump.hasShown || waited > AppConfig.previewWarmTimeout { return rest() }
             if jump.targetMs == targetMs {
                 if jump.hasShown, player.isPlaying, waited > AppConfig.previewHoldTime { player.pause() }
                 return
             }
             guard jump.hasShown || waited > AppConfig.previewPatience else { return }
         }
-        jump = Jump(targetMs: targetMs, position: Self.safe(map.position(forMs: targetMs)))
+        jump = Jump(
+            targetMs: targetMs, fromMs: player.time.intValue, position: Self.safe(map.position(forMs: targetMs)))
         report.jumps += 1
         send()
     }
@@ -132,10 +177,18 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             hasPicture = true
             report.pictures += 1
             if report.pictureAfter == nil { report.pictureAfter = Date().timeIntervalSince(report.beganAt) }
-        } else {
+        } else if hasLeft(jump) {
             jump.shownBefore = displayed
+        } else {
+            return
         }
         self.jump = jump
+    }
+
+    private func hasLeft(_ jump: Jump) -> Bool {
+        let now = Int(player?.time.intValue ?? 0)
+        let target = Int(jump.targetMs), from = Int(jump.fromMs)
+        return abs(target - from) < Int(AppConfig.previewShortJumpMs) || abs(now - target) < abs(now - from)
     }
 
     private func send() {
@@ -159,14 +212,15 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             if state == .error { AppLog.shared.add("미리보기를 열지 못했습니다.") }
             self.brokenMs = self.targetMs
             self.close()
+            if !self.isDragging { self.stopTimer() }
         }
     }
 
     private func timeChanged() {
         guard let player else { return }
-        if !isOpen, timer != nil { report.openAfter = Date().timeIntervalSince(report.beganAt) }
+        if !isOpen, isDragging { report.openAfter = Date().timeIntervalSince(report.beganAt) }
         isOpen = true
-        // The finger was gone before the stream had opened.
+        // The finger (or the need) was gone before the stream had opened.
         guard timer != nil else {
             player.pause()
             return
