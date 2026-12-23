@@ -15,9 +15,7 @@ PR을 열거나 Actions에서 수동 실행하면 `.github/workflows/ios.yml`이
 
 ## 설치
 
-- PC의 iloader(USB, Import IPA)로 설치한다.
-- **`nas-sideload-refresh` 데몬으로 설치하지 않는다.** 데몬은 앱 하나만 다뤄서 TunnelBrowser를 밀어낼 수 있다.
-- **데몬이 쓰는 Apple ID를 iloader에 쓰지 않는다.** 개발 인증서가 서로 폐기된다.
+IPA는 서명되어 있지 않다. 사이드로드 도구로 자기 Apple ID를 써서 서명해 설치한다.
 
 ## 시험할 것
 
