@@ -31,6 +31,7 @@ final class FolderLoader: NSObject, ObservableObject, VLCMediaDelegate {
     private var serverID = ""
     private var media: VLCMedia?
     private var finished: (() -> Void)?
+    private var absence: AbsenceWatch?
 
     /// `finished` is called once, whether or not the folder could be read.
     func load(
@@ -38,6 +39,10 @@ final class FolderLoader: NSObject, ObservableObject, VLCMediaDelegate {
     ) {
         self.serverID = serverID
         self.finished = finished
+        absence = AbsenceWatch(left: { [weak self] in self?.media = nil }, returned: { [weak self] in
+            guard let self, self.state == .loading else { return }
+            self.load(url, serverID: serverID, options: options, finished: self.finished)
+        })
         state = .loading
         self.url = url
         let media = VLCMedia(url: url)
@@ -88,6 +93,7 @@ final class FolderLoader: NSObject, ObservableObject, VLCMediaDelegate {
     }
 
     private func reportFinished() {
+        absence = nil
         let report = finished
         finished = nil
         report?()

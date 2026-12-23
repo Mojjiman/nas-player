@@ -57,7 +57,36 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     @Published private(set) var subtitleTrackID: Int32 = -1
 
     let surface = UIView()
-    private let player = VLCMediaPlayer()
+    private var player = VLCMediaPlayer()
+    /// The view this player draws into. Every player gets its own: a stuck one may never let go of it.
+    private var canvas = UIView()
+    /// Covers the canvas while the video is being opened again.
+    private var lastPicture: UIView?
+    /// Whether the user wants the video to run.
+    private var shouldPlay = true
+    private var watch = StallWatch()
+    private var retries = 0
+    private var secondsMoving = 0
+    private var retryTask: Task<Void, Never>?
+    /// The picture stands still for lack of data, although VLC may call it playing.
+    private var isStarved = false
+    /// How much of the file was played, by bytes. Tells the end from a lost connection.
+    private var playedShare = 0.0
+    /// Chosen by the user; put back after opening the video again.
+    private var chosenAudio: Int32?
+    private var chosenSubtitle: Int32?
+    private var tracksNeedRestoring = false
+    /// Where a stream ended too early. Ending there once more means that it is over.
+    private var brokeOffMs: Int32?
+    /// Since when the app is not on the screen, and what the player did then.
+    private var away: (since: Date, state: String)?
+    /// Paused since before the app was left: the picture stays, but the connection is not to be trusted.
+    private var isStale = false
+    /// Opened again for a video that was paused.
+    private var pausesOnArrival = false
+    private var returnedAt: Date?
+    /// Who else reads from the NAS, for the log.
+    var otherReaders: () -> String = { "" }
     private var timer: Timer?
     private var lastRead: (bytes: Int32, at: Date)?
     private var item: PlayItem?
@@ -113,8 +142,7 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         surface.backgroundColor = .black
         // VLC puts its own tap recognizer on this view.
         surface.isUserInteractionEnabled = false
-        player.drawable = surface
-        player.delegate = self
+        usePlayer(player)
         AppLog.shared.add("재생 시작: \(item.title)")
         open(item, fromMs: startMs)
         UIApplication.shared.isIdleTimerDisabled = true
@@ -123,15 +151,54 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         }
     }
 
+    private func usePlayer(_ next: VLCMediaPlayer) {
+        player = next
+        canvas = UIView(frame: surface.bounds)
+        canvas.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        surface.insertSubview(canvas, at: 0)
+        next.drawable = canvas
+        next.delegate = self
+    }
+
+    /// Changes to a new player; the last picture stays in sight until that one has arrived.
+    private func replacePlayer() {
+        let old = player, oldCanvas = canvas
+        // After several attempts in a row only the first canvas had a picture.
+        if lastPicture == nil, let picture = oldCanvas.snapshotView(afterScreenUpdates: false) {
+            // On a turned phone it stays in the middle.
+            picture.autoresizingMask = [
+                .flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin,
+            ]
+            surface.addSubview(picture)
+            lastPicture = picture
+        }
+        usePlayer(VLCMediaPlayer())
+        oldCanvas.removeFromSuperview()
+        retire(old)
+    }
+
+    private func retire(_ old: VLCMediaPlayer) {
+        old.delegate = nil
+        // VLC raises an exception when the picture goes away under a snapshot.
+        snapshots.async { old.retire() }
+    }
+
     private func open(_ item: PlayItem, fromMs startMs: Int32?) {
         self.startMs = startMs
+        shouldPlay = true
+        isStale = false
+        watch.reset()
+        isStarved = false
+        lastRead = nil
         // Shown right away, although the video gets there a moment later.
         if let startMs { positionMs = startMs }
         rateIsApplied = false
         pendingSeek = nil
         let media = VLCMedia(url: item.url)
         media.addOptions(item.options)
-        media.addOptions(["network-caching": AppConfig.networkCachingMilliseconds])
+        media.addOptions([
+            "network-caching": AppConfig.networkCachingMilliseconds, "prefetch-buffer-size": AppConfig.readAheadKiB,
+        ])
         player.media = media
         player.play()
     }
@@ -139,31 +206,164 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     func stop() {
         timer?.invalidate()
         timer = nil
+        pendingSeek = nil
         probe?.cancel()
+        retryTask?.cancel()
         AppLog.shared.add("재생 끝: \(summary)")
-        // VLC raises an exception when the picture goes away under a snapshot.
-        snapshots.sync {}
-        player.stop()
-        player.drawable = nil
         UIApplication.shared.isIdleTimerDisabled = false
+        retire(player)
+    }
+
+    /// The app goes off the screen.
+    func leave() {
+        guard timer != nil, away == nil else { return }
+        // What is under way starts anew on returning.
+        retryTask?.cancel()
+        retryTask = nil
+        if !probeIsDone {
+            probe?.cancel()
+            probe = nil
+        }
+        let state = "\(stateText), \(isPlaying ? "재생 중" : "멈춤")\(isWaiting ? ", 기다리는 중" : ""), \(positionMs / 1000)초"
+        away = (Date(), state)
+        AppLog.shared.add("화면을 떠남: \(state)")
+        if player.isPlaying { player.pause() }
+        isPlaying = false
+    }
+
+    /// The app is on the screen again. Its old connection may be dead without VLC noticing.
+    func comeBack() {
+        guard let away else { return }
+        self.away = nil
+        let isOver = hasEnded || hasFailed
+        let paused = !shouldPlay || pausesOnArrival
+        let reopens = !isOver && (!paused || isWaiting)
+        isStale = !isOver && !reopens
+        AppLog.shared.add(
+            "돌아옴: \(Int(Date().timeIntervalSince(away.since)))초 만에, 떠날 때 \(away.state), "
+                + (reopens ? "다시 엶" : isStale ? "이어 볼 때 다시 엶" : "그대로 둠"))
+        guard reopens else { return }
+        retries = 0
+        reopen(atMs: positionMs, paused: paused)
+        returnedAt = Date()
+    }
+
+    private func arrived() {
+        lastPicture?.removeFromSuperview()
+        lastPicture = nil
+        if let returnedAt {
+            AppLog.shared.add(String(
+                format: "돌아온 뒤 %.1f초 만에 그림이 다시 움직임", Date().timeIntervalSince(returnedAt)))
+            self.returnedAt = nil
+        }
+        // Right after the jump the picture could still be another one.
+        guard pausesOnArrival, Date().timeIntervalSince(soughtAt) > AppConfig.tagPictureSettleTime else { return }
+        pausesOnArrival = false
+        shouldPlay = false
+        player.pause()
     }
 
     func togglePlay() {
-        if hasEnded || hasFailed {
+        guard retryTask == nil else { return }
+        if isStale {
+            reopen(atMs: positionMs)
+        } else if pausesOnArrival {
+            pausesOnArrival = false
+        } else if hasEnded || hasFailed {
             // A lost connection also looks like the end: then go on from where it broke off.
             let sawAll = lengthMs > 0 && Double(positionMs) >= Double(lengthMs) * AppConfig.finishedShare
+            retries = 0
             reopen(atMs: sawAll ? 0 : positionMs)
-        } else if player.isPlaying { player.pause() } else { player.play() }
+        } else if player.isPlaying {
+            shouldPlay = false
+            player.pause()
+        } else {
+            shouldPlay = true
+            player.play()
+        }
     }
 
     /// VLC does not seek in a stream that is over.
-    private func reopen(atMs ms: Int32) {
+    private func reopen(atMs ms: Int32, paused: Bool = false) {
         guard let item else { return }
         hasEnded = false
         hasFailed = false
         isWaiting = true
         positionMs = ms
+        replacePlayer()
+        if shape != .original { setShape(shape) }
+        tracksNeedRestoring = true
         open(item, fromMs: ms > 0 ? ms : nil)
+        pausesOnArrival = paused
+    }
+
+    /// Playback broke off or got stuck: opens the video again where it was, a few times at most.
+    private func recover(_ reason: String) {
+        guard retryTask == nil else { return }
+        let counts = player.media?.statistics
+        let parts: [String] = [
+            "재생이 멈춤(\(reason), \(retries + 1)번째): \(Self.name(of: player.state)), 재생 중 \(player.isPlaying)",
+            "\(Int(watch.secondsStopped))초 동안, 시간 \(player.time.intValue / 1000)초, 자리 \(positionMs / 1000)초",
+            String(format: "위치 %.4f, 읽은 양 %d, %.1fMbps", player.position, counts?.readBytes ?? 0, stats.inputMbps),
+            "디코드 \(counts?.decodedVideo ?? 0), 표시 \(counts?.displayedPictures ?? 0), 버림 \(counts?.lostPictures ?? 0)",
+            otherReaders(),
+        ]
+        AppLog.shared.add(parts.joined(separator: ", "))
+        probe?.cancel()
+        if !probeIsDone { probe = nil }
+        pendingSeek = nil
+        secondsMoving = 0
+        hasEnded = false
+        guard retries < AppConfig.stallRetryGaps.count else {
+            AppLog.shared.add("다시 열기를 그만둡니다.")
+            replacePlayer()
+            isWaiting = false
+            isPlaying = false
+            hasFailed = true
+            return
+        }
+        let gap = AppConfig.stallRetryGaps[retries]
+        let paused = !shouldPlay || pausesOnArrival
+        retries += 1
+        hasFailed = false
+        isWaiting = true
+        retryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(gap))
+            guard let self, !Task.isCancelled else { return }
+            self.retryTask = nil
+            // The user may have moved on in the meantime.
+            self.reopen(atMs: self.positionMs, paused: paused)
+        }
+    }
+
+    private func watchForStall(readBytes: Int32) {
+        let isMeantToRun = shouldPlay && !hasEnded && !hasFailed && player.state != .paused
+        let verdict = watch.check(StallWatch.Sample(
+            at: ProcessInfo.processInfo.systemUptime, shouldPlay: isMeantToRun, timeMs: player.time.intValue,
+            readBytes: readBytes))
+        switch verdict {
+        case .stalled:
+            recover("소식 없음")
+        case .slow:
+            setStarved(watch.secondsStopped >= AppConfig.stallShownAfter)
+        case .moving:
+            setStarved(false)
+            secondsMoving += 1
+            if secondsMoving >= AppConfig.stallForgivenAfter { retries = 0 }
+        case .idle:
+            setStarved(false)
+        }
+    }
+
+    private func setStarved(_ value: Bool) {
+        guard value != isStarved else { return }
+        isStarved = value
+        if value, !probeIsDone {
+            // It starts again once the video runs.
+            probe?.cancel()
+            probe = nil
+        }
+        refresh(logState: false)
     }
 
     func setRate(_ value: Double) {
@@ -182,17 +382,26 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     }
 
     func selectAudio(_ id: Int32) {
+        chosenAudio = id
         player.currentAudioTrackIndex = id
         audioTrackID = id
     }
 
     func selectSubtitle(_ id: Int32) {
+        chosenSubtitle = id
         player.currentVideoSubTitleIndex = id
         subtitleTrackID = id
     }
 
     func seek(toMs target: Int32) {
         let clamped = max(0, lengthMs > 0 ? min(target, lengthMs) : target)
+        // The next attempt starts from there.
+        guard retryTask == nil else {
+            positionMs = clamped
+            return
+        }
+        if isStale { return reopen(atMs: clamped, paused: true) }
+        watch.reset()
         if hasEnded || hasFailed { return reopen(atMs: clamped) }
         positionMs = clamped
         soughtAt = Date()
@@ -206,16 +415,22 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             pendingSeek = PendingSeek(targetMs: clamped, position: map.position(forMs: clamped))
             player.position = Float(pendingSeek?.position ?? 0)
         } else {
+            let share = lengthMs > 0 ? Double(clamped) / Double(lengthMs) : 0
+            pendingSeek = PendingSeek(targetMs: clamped, position: share)
             player.time = VLCTime(int: clamped)
         }
+        playedShare = pendingSeek?.position ?? 0
     }
 
     /// The first time VLC reports after a jump is where it really landed.
     private func checkLanding() {
         guard var seek = pendingSeek, Date().timeIntervalSince(seek.sentAt) > AppConfig.seekSettleTime else { return }
         let landed = player.time.intValue
-        timeMap?.add(position: seek.position, ms: landed)
-        if abs(landed - seek.targetMs) > AppConfig.seekToleranceMs, seek.tries < AppConfig.seekTries, let map = timeMap {
+        // With a stated length VLC finds the place by itself.
+        let isGuessed = statedLengthMs <= 0
+        if isGuessed { timeMap?.add(position: seek.position, ms: landed) }
+        let isOff = abs(landed - seek.targetMs) > AppConfig.seekToleranceMs
+        if isGuessed, isOff, seek.tries < AppConfig.seekTries, let map = timeMap {
             seek.position = map.position(forMs: seek.targetMs)
             seek.sentAt = Date()
             seek.tries += 1
@@ -248,7 +463,7 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     private func findLengthIfMissing() {
         guard statedLengthMs <= 0, player.time.intValue > 0, let item else { return }
         if timeMap == nil, item.knownLengthMs > 0 { timeMap = TimeMap(lengthMs: item.knownLengthMs) }
-        guard probe == nil, player.time.intValue >= AppConfig.lengthProbeAfterMs else { return }
+        guard probe == nil, !probeIsDone, !isStarved, player.time.intValue >= AppConfig.lengthProbeAfterMs else { return }
         probe = LengthProbe(item) { [weak self] map in
             self?.probeIsDone = true
             if let map { self?.timeMap = map }
@@ -275,18 +490,30 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     }
 
     private func refresh(logState: Bool) {
+        guard timer != nil, retryTask == nil, away == nil, !isStale else { return }
         let name = Self.name(of: player.state)
         if logState, name != stateText { AppLog.shared.add("상태: \(name)") }
         stateText = name
         isPlaying = player.isPlaying
+        let brokeOff = StallWatch.brokeOff(atShare: playedShare, lengthMs: lengthMs)
+        let isKnownEnd = brokeOffMs.map { abs(Double(positionMs - $0)) < AppConfig.brokenOffMs } ?? false
+        if player.state == .ended, brokeOff, !isKnownEnd {
+            brokeOffMs = positionMs
+            return recover("너무 일찍 끝남")
+        }
+        if player.state == .error, playedShare > 0, !hasFailed { return recover("연결 끊김") }
         hasEnded = player.state == .ended
-        hasFailed = player.state == .error
+        hasFailed = player.state == .error || (hasFailed && player.state == .stopped)
         // VLC says "buffering" during normal playback too.
         let isLoading = !player.isPlaying && (player.state == .opening || player.state == .buffering)
-        isWaiting = !hasEnded && !hasFailed && (isLoading || startMs != nil)
+        isWaiting = !hasEnded && !hasFailed && (isLoading || isStarved || startMs != nil)
         // A player that is over reports time 0, which would erase how far the user got.
         guard !hasEnded, !hasFailed, player.state != .stopped else { return }
-        if pendingSeek == nil, startMs == nil { positionMs = player.time.intValue }
+        if pendingSeek == nil, startMs == nil {
+            positionMs = player.time.intValue
+            if player.position > 0 { playedShare = Double(player.position) }
+            if player.isPlaying, player.time.intValue > 0 { arrived() }
+        }
         if !rateIsApplied, player.time.intValue > 0 {
             rateIsApplied = true
             if rate != 1 { player.rate = Float(rate) }
@@ -298,7 +525,7 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     }
 
     private func updateStats() {
-        guard let media = player.media else { return }
+        guard retryTask == nil, away == nil, !isStale, let media = player.media else { return }
         var next = PlayerStats()
         for case let track as [String: Any] in media.tracksInformation
         where track[VLCMediaTracksInformationType] as? String == VLCMediaTracksInformationTypeVideo {
@@ -328,6 +555,7 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         next.thermal = Self.thermalName(ProcessInfo.processInfo.thermalState)
         stats = next
         updateTracks()
+        watchForStall(readBytes: counters.readBytes)
     }
 
     private static func aspect(of track: [String: Any], width: Int, height: Int) -> CGFloat {
@@ -347,6 +575,10 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         subtitleTracks = Self.tracks(player.videoSubTitlesIndexes, player.videoSubTitlesNames)
         audioTrackID = player.currentAudioTrackIndex
         subtitleTrackID = player.currentVideoSubTitleIndex
+        guard tracksNeedRestoring, !audioTracks.isEmpty else { return }
+        tracksNeedRestoring = false
+        if let id = chosenAudio, audioTracks.contains(where: { $0.id == id }) { selectAudio(id) }
+        if let id = chosenSubtitle, subtitleTracks.contains(where: { $0.id == id }) { selectSubtitle(id) }
     }
 
     private static func tracks(_ ids: [Any], _ names: [Any]) -> [MediaTrack] {

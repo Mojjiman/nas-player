@@ -32,7 +32,7 @@ jobs:
         working-directory: ios
         run: |
           xcrun swiftc -o "$RUNNER_TEMP/logic" LogicTests/main.swift \
-            Sources/{AppConfig,TagLibrary,TimeMap,WatchHistory,PictureZoom,PlayItem,FolderPictures,SwipeSeek,NASSetup,VideoName,TagMoments}.swift
+            Sources/{AppConfig,TagLibrary,TimeMap,WatchHistory,PictureZoom,PlayItem,FolderPictures,SwipeSeek,NASSetup,VideoName,TagMoments,StallWatch}.swift
           "$RUNNER_TEMP/logic"
 
       - name: Restore MobileVLCKit
@@ -73,6 +73,9 @@ jobs:
           mv "$fw/MobileVLCKit.arm64" "$fw/MobileVLCKit"
           chmod 755 "$fw/MobileVLCKit"
           file "$fw/MobileVLCKit" | tee /dev/stderr | grep -q 'dynamically linked shared library arm64'
+          # 앱이 쓰는 VLC 옵션이다. 없으면 VLC는 말없이 무시한다.
+          strings -a "$fw/MobileVLCKit" > "$RUNNER_TEMP/vlc-strings"
+          grep -x "prefetch-buffer-size" "$RUNNER_TEMP/vlc-strings" || echo "::warning::VLC에 앞서 읽기 옵션이 없음"
           du -sh dist/Payload/NasPlayer.app
           cd dist && zip -qry NasPlayer-unsigned.ipa Payload
           ls -la NasPlayer-unsigned.ipa

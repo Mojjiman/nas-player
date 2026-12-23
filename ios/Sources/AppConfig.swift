@@ -11,7 +11,25 @@ enum AppConfig {
     static let videoExtensions: Set<String> = [
         "ts", "m2ts", "mts", "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "asf", "flv", "mpg", "mpeg", "vob", "3gp",
     ]
+    /// VLC plays only after reading this much, at the start and after every jump. Against gaps in the
+    /// network the read-ahead below helps without slowing down jumps.
     static let networkCachingMilliseconds = 1500
+    /// VLC's read-ahead (stream filter "prefetch"), in KiB: about 35 s of a 7.4 Mbit/s recording.
+    static let readAheadKiB = 32_768
+    /// For short looks into a file. VLC never makes the buffer smaller than one read, so that is set too.
+    static let shortReadOptions = ["prefetch-buffer-size": 2048, "prefetch-read-size": 262_144]
+
+    /// Playback is stuck when neither the time moves nor data arrives for this long.
+    static let stallTime: TimeInterval = 8
+    static let stallOpenTime: TimeInterval = 15
+    static let stallSampleGap: TimeInterval = 4
+    /// From here on the waiting is shown, and everything else that reads from the NAS gives way.
+    static let stallShownAfter: TimeInterval = 2
+    /// Waits before opening the video again; after the last one it is up to the user.
+    static let stallRetryGaps: [TimeInterval] = [0, 2, 5, 10]
+    /// Playing this long makes up for earlier retries.
+    static let stallForgivenAfter = 60
+    static let brokenOffMs = 10_000.0
     static let stashPageSize = 50
     static let stashTimeout: TimeInterval = 15
     /// Not 1.0: too close to the end there is nothing left to play and no time arrives.
@@ -58,12 +76,19 @@ enum AppConfig {
     static let swipeEdgeShare = 0.02
     static let swipeHoldInterval: TimeInterval = 1.0 / 30
 
-    static let turnDelay: TimeInterval = 0.1
-    static let turnTries = 4
+    /// Together longer than the player takes to open.
+    static let turnDelay: TimeInterval = 0.25
+    static let turnTries = 6
 
     static let maxZoom: CGFloat = 6
     /// Letting go this close to the fitting or the filling size snaps to it.
     static let zoomSnap: CGFloat = 0.1
+
+    static let seekBarHeight: CGFloat = 4
+    static let seekBarDragHeight: CGFloat = 9
+    /// A drag that starts this close to the position moves it from where it is.
+    static let seekBarGrip: CGFloat = 30
+    static let seekBarStepMs = 30_000.0
 
     static let previewWidth: CGFloat = 224
     static let previewCachingMilliseconds = 150

@@ -27,6 +27,7 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     private var brokenMs: Int32?
     private var report = Report()
     private var openedAt = Date()
+    private var closedAt: Date?
     /// Since when a picture has been due. nil while there is nothing to wait for.
     private var waitingSince: Date?
     /// During this drag or this warm-up.
@@ -146,13 +147,8 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     }
 
     private func close() {
-        player?.delegate = nil
-        player?.stop()
-        player?.drawable = nil
-        forgetPlayer()
-    }
-
-    private func forgetPlayer() {
+        if player != nil { closedAt = Date() }
+        player?.retire()
         player = nil
         jump = nil
         waitingSince = nil
@@ -163,15 +159,7 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
 
     /// For a player that is stuck: the next `tick` opens a new one.
     private func replace() {
-        if let stuck = player {
-            stuck.delegate = nil
-            // Waiting here for a stuck decoder would freeze the app.
-            DispatchQueue.global(qos: .utility).async {
-                stuck.stop()
-                DispatchQueue.main.async { stuck.drawable = nil }
-            }
-        }
-        forgetPlayer()
+        close()
         usesSoftware.toggle()
     }
 
@@ -186,6 +174,12 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         AppLog.shared.add("미리보기가 멈춤 (\(reopens + 1)번째): \(condition)")
         replace()
         if reopens < AppConfig.previewReopens { reopens += 1 } else { hasGivenUp = true }
+    }
+
+    /// For the log of the main player: whether this one was reading from the NAS too.
+    var summary: String {
+        if let player { return "미리보기 " + (isOpen ? "열림" : "여는 중") + (player.isPlaying ? ", 재생 중" : ", 멈춤") }
+        return closedAt.map { "미리보기 \(Int(Date().timeIntervalSince($0)))초 전에 닫힘" } ?? "미리보기 없음"
     }
 
     /// What the log needs to tell one kind of hang from another.
@@ -211,6 +205,7 @@ final class PreviewPlayer: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         let media = VLCMedia(url: item.url)
         media.addOptions(item.options)
         media.addOptions(["network-caching": AppConfig.previewCachingMilliseconds])
+        media.addOptions(AppConfig.shortReadOptions)
         media.addOption(":no-audio")
         media.addOption(":no-spu")
         if usesSoftware { AppConfig.previewSoftwareOptions.forEach { media.addOption($0) } }

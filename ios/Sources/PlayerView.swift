@@ -35,9 +35,15 @@ struct PlayerView: View {
     @State private var screen = CGSize.zero
     /// The button was used: the shape of the picture no longer decides.
     @State private var isTurnedByHand = false
-    /// Half the width of the slider's knob: its centre never reaches the ends of the track.
-    private static let knobInset: CGFloat = 18
-    private static let sliderPadding: CGFloat = 16
+    /// Where the seek bar's line is, for the preview above it.
+    @State private var track = CGRect.zero
+    /// The app is not on the screen, or has not opened the video again yet.
+    @State private var isAway = false
+    @AppStorage("showsRemainingTime") private var showsRemaining = true
+    private static let bottomSpace = "bottomBar"
+    /// Around the controls and between them and the tag panel.
+    private static let margin: CGFloat = 16
+    private static let panelGap: CGFloat = 12
 
     private var tags: [TimeTag] { store.library.video(for: item.source)?.tags ?? [] }
     private var moments: [TagMoment] {
@@ -49,7 +55,7 @@ struct PlayerView: View {
 
     private var isLandscape: Bool { screen.width > screen.height }
 
-    private var needsPreview: Bool { showControls && model.isSettled }
+    private var needsPreview: Bool { showControls && model.isSettled && !isAway }
 
     /// While true the controls stay on the screen.
     private var holdsControls: Bool {
@@ -73,7 +79,8 @@ struct PlayerView: View {
                 .allowsHitTesting(false)
             gestures
             notice
-            HStack(spacing: 12) {
+            if showControls, scrubbing == nil { centred { transport } }
+            HStack(spacing: Self.panelGap) {
                 controls
                 if showTags, isLandscape {
                     tagPanel
@@ -82,7 +89,7 @@ struct PlayerView: View {
                         .transition(.sliding(from: .trailing, reduced: reducesMotion))
                 }
             }
-            .padding()
+            .padding(Self.margin)
             savedNote
         }
         .tagEditing($editing)
@@ -139,7 +146,7 @@ struct PlayerView: View {
                 store.change { _ = $0.opened(item.source, title: item.title, lengthMs: length) }
             }
             .onChange(of: model.positionMs / AppConfig.progressSaveIntervalMs) { saveProgress() }
-            .onChange(of: scenePhase) { _, phase in if phase != .active { saveProgress() } }
+            .onChange(of: scenePhase) { _, phase in phaseChanged(to: phase) }
             .onChange(of: holdsControls) { _, holds in
                 if holds { showControls = showControls || scrubbing == nil }
                 scheduleHide()
@@ -147,6 +154,22 @@ struct PlayerView: View {
             .onChange(of: pictureFrame) { zoom = fills ? filled : pictureFrame.clamped(zoom) }
             .sensoryFeedback(.success, trigger: savedCount)
             .sensoryFeedback(.selection, trigger: swipeTicks)
+    }
+
+    /// Control Center or a banner only makes the app inactive; that must not stop the video.
+    private func phaseChanged(to phase: ScenePhase) {
+        if phase != .active { saveProgress() }
+        if phase == .background {
+            isAway = true
+            swipeHold?.cancel()
+            swipe = nil
+            if scrubbing != nil { endScrubbing(seeks: false) }
+            model.leave()
+            preview.stop()
+        } else if phase == .active, isAway {
+            model.comeBack()
+            isAway = false
+        }
     }
 
     // MARK: Tags
@@ -201,6 +224,7 @@ struct PlayerView: View {
         watched.change { $0.opened(item.source, title: item.title) }
         turnToFit()
         fills = playback.fillsScreen
+        model.otherReaders = { [weak preview] in preview?.summary ?? "" }
         model.start(known, fromMs: startMs, rate: playback.rate)
         scheduleHide()
     }
@@ -332,11 +356,24 @@ struct PlayerView: View {
 
     @ViewBuilder private var notice: some View {
         if model.isWaiting, !showControls, scrubbing == nil {
-            ProgressView().controlSize(.large).allowsHitTesting(false)
+            centred { ProgressView().controlSize(.large) }.allowsHitTesting(false)
         }
     }
 
     // MARK: Controls
+
+    /// Puts something into the middle of the whole screen, not of the safe area, whatever the bars take up.
+    /// Beside the open tag panel it is the middle of what is left.
+    private func centred(@ViewBuilder _ content: () -> some View) -> some View {
+        let content = content()
+        return GeometryReader { area in
+            let insets = area.safeAreaInsets
+            let right = showTags && isLandscape
+                ? area.size.width - Self.margin - AppConfig.tagPanelWidth - Self.panelGap
+                : area.size.width + insets.trailing
+            content.position(x: (right - insets.leading) / 2, y: (area.size.height + insets.bottom - insets.top) / 2)
+        }
+    }
 
     private var controls: some View {
         let isScrubbing = scrubbing != nil
@@ -349,19 +386,23 @@ struct PlayerView: View {
                     StatsPanel(model: model, isWide: isLandscape)
                 }
                 Spacer(minLength: 0)
-                if showControls, !isScrubbing { transport }
-                Spacer(minLength: 0)
                 if showControls || isScrubbing { bottomBar }
             }
         }
     }
 
     private var failure: some View {
-        Label("재생하지 못했습니다. 설정 → 진단에서 로그를 확인하세요.", systemImage: "exclamationmark.triangle")
-            .font(.subheadline)
-            .padding(12)
-            .glassEffect(.regular, in: .rect(cornerRadius: 18))
-            .allowsHitTesting(false)
+        HStack(spacing: 12) {
+            Label("재생하지 못했습니다. 설정 → 진단에서 로그를 확인하세요.", systemImage: "exclamationmark.triangle")
+                .font(.subheadline)
+            Button { act { model.togglePlay() } } label: {
+                Text("다시 시도").font(.subheadline.weight(.semibold)).frame(minHeight: 44).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 2)
+        .glassEffect(.regular, in: .rect(cornerRadius: 18))
     }
 
     private var topBar: some View {
@@ -420,11 +461,10 @@ struct PlayerView: View {
             .buttonStyle(GlassCircleStyle(size: 56, font: .title2))
             .accessibilityLabel("\(playback.skipSeconds)초 앞으로")
         }
-        .frame(maxWidth: .infinity)
     }
 
     private var bottomBar: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 6) {
             if let scrubbing {
                 previewRow(ms: scrubbing)
             } else {
@@ -438,47 +478,48 @@ struct PlayerView: View {
                         .accessibilityLabel("지금 시간에 태그 달기")
                 }
             }
-            VStack(spacing: 0) {
-                slider
-                HStack {
-                    Text(Clock.text(Int32(scrubbing ?? Double(model.positionMs))))
-                    Spacer()
-                    Text(model.lengthMs > 0 ? Clock.text(model.lengthMs) : "-:--:--")
-                }
-                .font(.caption.monospacedDigit())
-            }
-            .padding(.horizontal, Self.sliderPadding)
-            .padding(.vertical, 8)
-            .glassEffect(.regular, in: .rect(cornerRadius: 24))
-            // The gaps around the slider belong to the panel, not to the picture behind it.
-            .contentShape(.rect(cornerRadius: 24))
-            .onTapGesture { scheduleHide() }
+            timeRow
         }
+        .coordinateSpace(.named(Self.bottomSpace))
     }
 
-    private var slider: some View {
-        Slider(
-            value: Binding(
-                // Without a length the knob would jump to the right end.
-                get: { model.lengthMs > 0 ? scrubbing ?? Double(model.positionMs) : 0 },
-                set: { scrub(to: $0) }),
-            in: 0...max(1, Double(model.lengthMs))
-        ) { isEditing in
-            if !isEditing { endScrubbing(seeks: true) }
+    /// The glass is slimmer than what can be touched.
+    private var timeRow: some View {
+        let ms = scrubbing ?? Double(model.positionMs)
+        return HStack(spacing: 12) {
+            Text(Clock.text(Int32(ms))).fixedSize()
+            SeekBar(
+                ms: ms, lengthMs: Double(model.lengthMs), marks: tags, isScrubbing: scrubbing != nil,
+                scrub: scrub, ended: endScrubbing)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.bottomSpace)) } action: { track = $0 }
+            Button { act { showsRemaining.toggle() } } label: {
+                Text(lengthText(atMs: Int32(ms))).fixedSize().frame(maxHeight: .infinity).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(showsRemaining ? "남은 시간" : "전체 길이")
+            .accessibilityValue(lengthText(atMs: Int32(ms)))
         }
-        .disabled(model.lengthMs <= 0)
-        .overlay { tagMarks }
-        .accessibilityLabel("재생 위치")
+        .font(.footnote.weight(.medium).monospacedDigit())
+        .padding(.horizontal, 16)
+        .frame(height: 44)
+        .background { Color.clear.glassEffect(.regular, in: .capsule).padding(.vertical, 5) }
+        // The gaps around the line belong to the bar, not to the picture behind it.
+        .contentShape(.rect)
+        .onTapGesture { scheduleHide() }
+    }
+
+    private func lengthText(atMs ms: Int32) -> String {
+        guard model.lengthMs > 0 else { return "-:--:--" }
+        return showsRemaining ? "−" + Clock.text(max(0, model.lengthMs - ms)) : Clock.text(model.lengthMs)
     }
 
     private func previewRow(ms: Double) -> some View {
         GeometryReader { area in
-            let inset = Self.sliderPadding + Self.knobInset
             let share = model.lengthMs > 0 ? CGFloat(ms) / CGFloat(model.lengthMs) : 0
-            let knob = inset + share * (area.size.width - 2 * inset)
+            let knob = track.minX + share * track.width
             // The glass frame adds its padding to the picture.
             let half = AppConfig.previewWidth / 2 + 8
-            let reach = Double(AppConfig.tagMarkReach / max(1, area.size.width - 2 * inset)) * Double(model.lengthMs)
+            let reach = Double(AppConfig.tagMarkReach / max(1, track.width)) * Double(model.lengthMs)
             SeekPreview(
                 preview: preview, placeholder: thumbnail, ms: Int32(ms), fromMs: model.positionMs,
                 tag: tags.nearest(to: ms, within: reach))
@@ -504,25 +545,6 @@ struct PlayerView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("태그 \(tags.count)개 보기")
-    }
-
-    private var tagMarks: some View {
-        GeometryReader { area in
-            if model.lengthMs > 0 {
-                ForEach(tags) { tag in
-                    let share = min(1, CGFloat(tag.ms) / CGFloat(model.lengthMs))
-                    Capsule()
-                        .fill(TagStyle.accent)
-                        .frame(width: 4, height: 7)
-                        .position(
-                            x: Self.knobInset + share * (area.size.width - 2 * Self.knobInset),
-                            // Above the track, where the knob does not hide them.
-                            y: area.size.height / 2 - 10)
-                }
-            }
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 
     private func act(_ action: () -> Void) {

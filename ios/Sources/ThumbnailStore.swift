@@ -484,18 +484,35 @@ private final class FrameGrabber: NSObject, VLCMediaThumbnailerDelegate {
     }
 
     static let leastPosition: Float = 0.05
-    private let media: VLCMedia
+    private let item: PlayItem
+    private let position: Float
+    private let size: CGSize
+    private var media: VLCMedia?
     private var thumbnailer: VLCMediaThumbnailer?
     private var completion: ((Result) -> Void)?
+    private var absence: AbsenceWatch?
+    /// VLC's thumbnailer cannot be stopped; it gives up by itself, and then this decides to try again.
+    private var wasLeft = false
 
     init(
         _ item: PlayItem, position: Float = AppConfig.thumbnailPosition, size: CGSize = AppConfig.thumbnailSize,
         completion: @escaping (Result) -> Void
     ) {
-        media = VLCMedia(url: item.url)
-        media.addOptions(item.options)
+        self.item = item
+        self.position = position
+        self.size = size
         self.completion = completion
         super.init()
+        absence = AbsenceWatch(left: { [weak self] in self?.wasLeft = true }, returned: {})
+        begin()
+    }
+
+    private func begin() {
+        wasLeft = false
+        let media = VLCMedia(url: item.url)
+        media.addOptions(item.options)
+        media.addOptions(AppConfig.shortReadOptions)
+        self.media = media
         let thumbnailer = VLCMediaThumbnailer(media: media, andDelegate: self)
         thumbnailer.thumbnailWidth = size.width
         thumbnailer.thumbnailHeight = size.height
@@ -517,7 +534,8 @@ private final class FrameGrabber: NSObject, VLCMediaThumbnailerDelegate {
 
     private func finish(_ picture: UIImage?) {
         guard let completion else { return }
+        if picture == nil, wasLeft { return begin() }
         self.completion = nil
-        completion(Result(picture: picture, lengthMs: media.length.intValue))
+        completion(Result(picture: picture, lengthMs: media?.length.intValue ?? 0))
     }
 }

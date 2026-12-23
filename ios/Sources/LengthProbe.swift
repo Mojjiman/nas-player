@@ -10,28 +10,38 @@ final class LengthProbe: NSObject, VLCMediaPlayerDelegate {
     private var player: VLCMediaPlayer?
     private var soughtAt: Date?
     private var timeout: Timer?
+    private var absence: AbsenceWatch?
 
     init(_ item: PlayItem, completion: @escaping (TimeMap?) -> Void) {
         self.item = item
         self.completion = completion
         super.init()
+        absence = AbsenceWatch(left: { [weak self] in self?.close() }, returned: { [weak self] in self?.tryNext() })
         tryNext()
     }
 
     func cancel() {
+        absence = nil
+        close()
+    }
+
+    private func close() {
         timeout?.invalidate()
         timeout = nil
-        player?.delegate = nil
-        player?.stop()
+        player?.retire()
         player = nil
         soughtAt = nil
     }
 
     private func tryNext() {
-        cancel()
-        guard !positions.isEmpty else { return completion(nil) }
+        close()
+        guard !positions.isEmpty else {
+            absence = nil
+            return completion(nil)
+        }
         let media = VLCMedia(url: item.url)
         media.addOptions(item.options)
+        media.addOptions(AppConfig.shortReadOptions)
         media.addOption(":no-audio")
         media.addOption(":no-video")
         let next = VLCMediaPlayer()
@@ -45,6 +55,7 @@ final class LengthProbe: NSObject, VLCMediaPlayerDelegate {
     }
 
     private func failed() {
+        guard player != nil else { return }
         positions.removeFirst()
         tryNext()
     }

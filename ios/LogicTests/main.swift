@@ -247,5 +247,33 @@ do {
     check(false, "JSON: \(error)")
 }
 
+/// Runs one sample per second and gives the last verdict.
+func verdict(seconds: Int, _ sample: (Int) -> (shouldPlay: Bool, timeMs: Int32, readBytes: Int32)) -> StallWatch.Verdict {
+    var watch = StallWatch()
+    var last = StallWatch.Verdict.idle
+    for second in 0...seconds {
+        let (shouldPlay, timeMs, readBytes) = sample(second)
+        last = watch.check(StallWatch.Sample(
+            at: TimeInterval(second), shouldPlay: shouldPlay, timeMs: timeMs, readBytes: readBytes))
+    }
+    return last
+}
+let patience = Int(AppConfig.stallTime), openPatience = Int(AppConfig.stallOpenTime)
+check(verdict(seconds: 60) { (true, Int32($0 * 1000), 5) } == .moving, "읽을 것이 이미 다 있어도 재생 중")
+check(verdict(seconds: patience) { _ in (true, 9_000, 5) } == .stalled, "시간도 데이터도 그대로면 멈춤")
+check(verdict(seconds: patience - 1) { _ in (true, 9_000, 5) } == .slow, "조금은 기다린다")
+check(verdict(seconds: 120) { (true, 9_000, Int32($0 / 5)) } == .slow, "느려도 읽히면 멈춤이 아니다")
+check(verdict(seconds: 60) { _ in (false, 9_000, 5) } == .idle, "일시정지와 끝")
+check(verdict(seconds: 60) { ($0 > 55, 9_000, 5) } == .slow, "다시 재생하면 새로 센다")
+check(verdict(seconds: openPatience - 1) { _ in (true, 0, 0) } == .slow, "여는 데는 더 오래 기다린다")
+check(verdict(seconds: openPatience) { _ in (true, 0, 0) } == .stalled, "열리지 않음")
+check(verdict(seconds: 60) { (true, 9_000, $0 % 2 == 0 ? .max : .min) } == .slow, "읽은 양이 한 바퀴 돌아도")
+var sleeper = StallWatch()
+_ = sleeper.check(.init(at: 0, shouldPlay: true, timeMs: 9_000, readBytes: 5))
+check(sleeper.check(.init(at: 600, shouldPlay: true, timeMs: 9_000, readBytes: 5)) == .moving, "앱이 잠든 시간은 세지 않는다")
+check(StallWatch.brokeOff(atShare: 0.4, lengthMs: 3_600_000), "한가운데서 끝나면 끊긴 것")
+check(!StallWatch.brokeOff(atShare: 0.99, lengthMs: 36_000_000) && !StallWatch.brokeOff(atShare: 0.8, lengthMs: 20_000)
+    && !StallWatch.brokeOff(atShare: 0, lengthMs: 3_600_000), "진짜 끝과 시작 전")
+
 if failures > 0 { exit(1) }
 print("모두 맞음")
