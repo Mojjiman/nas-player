@@ -34,11 +34,9 @@ final class TagStore: ObservableObject {
         }
     }
 
-    /// The next save would overwrite it, and with it every tag.
     private func keepUnreadableFile() {
-        let copy = fileURL.appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970))")
         do {
-            try FileManager.default.copyItem(at: fileURL, to: copy)
+            try fileURL.keepUnreadableCopy()
         } catch {
             report("읽지 못한 태그 파일을 따로 보관하지 못했습니다: \(error.localizedDescription)")
         }

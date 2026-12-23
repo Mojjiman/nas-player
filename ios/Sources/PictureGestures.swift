@@ -13,7 +13,7 @@ struct PictureGestures: UIViewRepresentable {
     let pinchEnded: () -> Void
     /// What a drag in this direction does; nil when nothing.
     let dragKind: (_ isHorizontal: Bool) -> Drag?
-    let dragged: (Drag, _ step: CGSize, _ total: CGSize) -> Void
+    let dragged: (Drag, _ step: CGSize, _ total: CGSize, _ at: CGPoint) -> Void
     let dragEnded: (Drag, _ isCompleted: Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -81,7 +81,7 @@ struct PictureGestures: UIViewRepresentable {
                 if recognizer.state == .began { lastTranslation = .zero }
                 actions.dragged(
                     drag, CGSize(width: total.x - lastTranslation.x, height: total.y - lastTranslation.y),
-                    CGSize(width: total.x, height: total.y))
+                    CGSize(width: total.x, height: total.y), recognizer.location(in: recognizer.view))
                 lastTranslation = total
             case .ended, .cancelled, .failed:
                 actions.dragEnded(drag, recognizer.state == .ended)

@@ -26,8 +26,18 @@ enum AppConfig {
     /// SF Symbols has a numbered arrow for each of these.
     static let skipSecondsChoices = [5, 10, 15, 30, 60]
     static let rateChoices = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
-    /// One swipe across the whole picture moves this far; longer jumps are what the slider is for.
-    static let swipeWidthMs: Double = 180_000
+    /// Swiping on the picture: up to the slow speed (points per second) one screen width is `swipeSlowMs`,
+    /// from the fast speed on it is this share of the video, but at least `swipeFastLeastMs`.
+    static let swipeSlowSpeed = 100.0
+    static let swipeFastSpeed = 1500.0
+    static let swipeSlowMs = 60_000.0
+    static let swipeFastShare = 0.5
+    static let swipeFastLeastMs = 180_000.0
+    static let swipeSmoothing: TimeInterval = 0.08
+    /// Resting this close to the edge keeps moving, by this share of the video per second.
+    static let swipeEdge = 30.0
+    static let swipeEdgeShare = 0.02
+    static let swipeHoldInterval: TimeInterval = 1.0 / 30
 
     static let maxZoom: CGFloat = 6
     /// Letting go this close to the fitting or the filling size snaps to it.
@@ -66,6 +76,17 @@ enum AppConfig {
     static let pictureCopyTimeout: TimeInterval = 5
     static let thumbnailFolderName = "thumbnails"
     static let thumbnailLengthsFileName = "lengths.json"
+    static let folderPicksFileName = "folders.json"
+    /// Videos looked at for a picture beside them, before a frame of the newest one is taken.
+    static let folderVideoTries = 4
+    /// Subfolders looked into when a folder holds no video itself.
+    static let folderDepthTries = 4
+    static let folderCardWidth: CGFloat = 200
+    static let folderColumns = 2
+    static let folderSheetCardWidth: CGFloat = 150
+    static let folderChoicesFileName = "folder-pictures.json"
+    static let folderPhotosFolderName = "folder-pictures"
+    static let folderPhotoWidth: CGFloat = 800
     static let thumbnailSize = CGSize(width: 480, height: 270)
     /// Not VLC's default 0.3: only for that value it seeks by time, which fails on MPEG-TS.
     static let thumbnailPosition: Float = 0.2

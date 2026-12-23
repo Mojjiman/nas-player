@@ -4,6 +4,8 @@ import SwiftUI
 struct VideoThumbnail: View {
     let item: PlayItem
     var showsLength = true
+    /// Place in the list; the topmost picture is fetched first.
+    var order = 0
     @EnvironmentObject private var thumbnails: ThumbnailStore
     @EnvironmentObject private var watched: HistoryStore
     @State private var picture: UIImage?
@@ -52,10 +54,10 @@ struct VideoThumbnail: View {
             .clipShape(.rect(cornerRadius: 12))
             .accessibilityHidden(true)
             .task(id: Request(source: item.source, round: thumbnails.round)) {
-                let next = await thumbnails.picture(for: item)
+                let next = await thumbnails.picture(for: item, order: order)
                 guard !Task.isCancelled else { return }
                 picture = next ?? picture
-                await thumbnails.measureLength(of: item)
+                await thumbnails.measureLength(of: item, order: order)
             }
     }
 }
@@ -63,12 +65,13 @@ struct VideoThumbnail: View {
 struct VideoRow: View {
     let item: PlayItem
     var detail: String?
+    var order = 0
     let play: (PlayItem) -> Void
 
     var body: some View {
         Button { play(item) } label: {
             HStack(spacing: 12) {
-                VideoThumbnail(item: item).frame(width: 140)
+                VideoThumbnail(item: item, order: order).frame(width: 140)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(item.title).font(.subheadline.weight(.medium)).lineLimit(3)
                     if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
@@ -87,12 +90,19 @@ struct WatchedVideoMenu: View {
     let item: PlayItem
     let play: (PlayItem) -> Void
     @EnvironmentObject private var watched: HistoryStore
+    @EnvironmentObject private var folderChoices: FolderChoiceStore
 
     var body: some View {
         Button("처음부터 재생", systemImage: "arrow.counterclockwise") {
             var fromStart = item
             fromStart.start = .beginning
             play(fromStart)
+        }
+        if case .smb(let path) = item.source {
+            Button("폴더 그림으로 쓰기", systemImage: "photo") {
+                folderChoices.choose(
+                    .video(path: path, title: item.title), for: (path as NSString).deletingLastPathComponent)
+            }
         }
         if watched.history.video(for: item.source) != nil {
             Button("시청 기록에서 지우기", systemImage: "trash", role: .destructive) {

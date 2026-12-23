@@ -22,6 +22,7 @@ struct SettingsView: View {
                     ForEach(AppConfig.skipSecondsChoices, id: \.self) { Text("\($0)초").tag($0) }
                 }
                 Toggle("보던 곳부터 이어보기", isOn: $playback.resumes)
+                Toggle("재생할 때 가로로 돌리기", isOn: $playback.turnsToLandscape)
                 Toggle("화면 가득 채워서 시작", isOn: $playback.fillsScreen)
             } header: {
                 Text("재생")

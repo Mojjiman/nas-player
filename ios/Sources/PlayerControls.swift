@@ -54,15 +54,25 @@ struct PlayerMenu: View {
 
 struct StatsPanel: View {
     @ObservedObject var model: PlayerModel
+    /// Two columns: in landscape four lines would push the controls out of the screen.
+    let isWide: Bool
 
     var body: some View {
         let stats = model.stats
-        VStack(alignment: .leading, spacing: 2) {
-            Text("\(model.stateText) · \(stats.codec)")
-            Text("\(stats.size) · \(stats.fps)fps · \(String(format: "%.1f", stats.inputMbps))Mbps")
-            Text("디코드 \(stats.decoded) · 표시 \(stats.displayed) · 버림 \(stats.lost)")
-            Text("메모리 \(String(format: "%.0f", stats.memoryMB))MB · 발열 \(stats.thermal)")
+        let layout = isWide
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+        layout {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(model.stateText) · \(stats.codec)")
+                Text("\(stats.size) · \(stats.fps)fps · \(String(format: "%.1f", stats.inputMbps))Mbps")
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("디코드 \(stats.decoded) · 표시 \(stats.displayed) · 버림 \(stats.lost)")
+                Text("메모리 \(String(format: "%.0f", stats.memoryMB))MB · 발열 \(stats.thermal)")
+            }
         }
+        .lineLimit(1)
         .font(.system(.caption, design: .monospaced))
         .padding(10)
         .glassEffect(.regular, in: .rect(cornerRadius: 14))

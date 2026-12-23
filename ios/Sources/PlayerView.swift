@@ -15,7 +15,10 @@ struct PlayerView: View {
     @State private var showMenu = false
     /// The time under the finger, while the slider or the picture is being dragged.
     @State private var scrubbing: Double?
-    @State private var swipeStartMs: Int32 = 0
+    @State private var swipe: SwipeSeek?
+    @State private var swipeHold: Task<Void, Never>?
+    /// Changes when a swipe passes a tag or reaches an end, for a light tick.
+    @State private var swipeTicks = 0
     @State private var hideTask: Task<Void, Never>?
     @State private var selectedTag: TimeTag?
     @State private var renaming: TimeTag?
@@ -23,12 +26,16 @@ struct PlayerView: View {
     /// Kept apart from `zoom`, so that turning the phone fills the new shape again.
     @State private var fills = false
     @State private var screen = CGSize.zero
+    /// The button was used: the shape of the picture no longer decides.
+    @State private var isTurnedByHand = false
     /// Half the width of the slider's knob: its centre never reaches the ends of the track.
     private static let knobInset: CGFloat = 18
     private static let sliderPadding: CGFloat = 16
 
     private var tags: [TimeTag] { store.library.video(for: item.source)?.tags ?? [] }
     private var pictureFrame: PictureFrame { PictureFrame(screen: screen, aspect: model.pictureAspect) }
+
+    private var isLandscape: Bool { screen.width > screen.height }
 
     /// While true the controls stay on the screen.
     private var holdsControls: Bool {
@@ -55,10 +62,13 @@ struct PlayerView: View {
         .onAppear(perform: start)
         .onDisappear {
             hideTask?.cancel()
+            swipeHold?.cancel()
             saveProgress()
             preview.stop()
             model.stop()
+            ScreenOrientation.release()
         }
+        .onChange(of: model.pictureAspect) { turnToFit() }
         .onChange(of: model.lengthMs) { _, length in
             store.change { _ = $0.opened(item.source, title: item.title, lengthMs: length) }
         }
@@ -70,6 +80,7 @@ struct PlayerView: View {
         }
         .onChange(of: pictureFrame) { zoom = fills ? filled : pictureFrame.clamped(zoom) }
         .sensoryFeedback(.success, trigger: tags.count)
+        .sensoryFeedback(.selection, trigger: swipeTicks)
         .renameTagAlert($renaming)
     }
 
@@ -87,9 +98,22 @@ struct PlayerView: View {
         if known.knownLengthMs <= 0 { known.knownLengthMs = earlier?.lengthMs ?? 0 }
         if known.knownLengthMs <= 0 { known.knownLengthMs = thumbnails.lengthMs(for: item.source) }
         watched.change { $0.opened(item.source, title: item.title) }
+        turnToFit()
         fills = playback.fillsScreen
         model.start(known, fromMs: startMs, rate: playback.rate)
         scheduleHide()
+    }
+
+    /// Until the shape is known the video is taken for a wide one, as almost all are.
+    private func turnToFit() {
+        guard playback.turnsToLandscape, !isTurnedByHand else { return }
+        let isTall = model.pictureAspect > 0 && model.pictureAspect < 1
+        ScreenOrientation.lock(isTall ? .portrait : .landscape)
+    }
+
+    private func turnByHand() {
+        isTurnedByHand = true
+        ScreenOrientation.lock(isLandscape ? .portrait : .landscape)
     }
 
     private func saveProgress() {
@@ -119,7 +143,7 @@ struct PlayerView: View {
                 }
                 return .pan
             },
-            dragged: { drag, step, total in
+            dragged: { drag, step, total, finger in
                 switch drag {
                 case .pan:
                     var moved = zoom
@@ -127,13 +151,19 @@ struct PlayerView: View {
                     moved.offset.height += step.height
                     zoom = pictureFrame.clamped(moved)
                 case .seek:
-                    if scrubbing == nil { swipeStartMs = model.positionMs }
-                    let jump = Double(total.width / max(1, screen.width)) * AppConfig.swipeWidthMs
-                    scrub(to: Double(swipeStartMs) + jump)
+                    if swipe == nil { beginSwipe() }
+                    changeSwipe {
+                        $0.move(
+                            step: step.width, total: total.width, x: finger.x, width: screen.width,
+                            at: ProcessInfo.processInfo.systemUptime)
+                    }
                 }
             },
             dragEnded: { drag, isCompleted in
-                if drag == .seek { endScrubbing(seeks: isCompleted) }
+                guard drag == .seek else { return }
+                swipeHold?.cancel()
+                swipe = nil
+                endScrubbing(seeks: isCompleted)
             }
         )
         .onGeometryChange(for: CGSize.self) { $0.size } action: { screen = $0 }
@@ -158,6 +188,30 @@ struct PlayerView: View {
         withAnimation { zoom = value ? filled : PictureZoom() }
     }
 
+    private func beginSwipe() {
+        swipe = SwipeSeek(
+            fromMs: Double(model.positionMs), lengthMs: Double(model.lengthMs),
+            at: ProcessInfo.processInfo.systemUptime)
+        // A finger resting at the edge sends no events.
+        swipeHold = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(AppConfig.swipeHoldInterval))
+                if !Task.isCancelled { changeSwipe { $0.hold(seconds: AppConfig.swipeHoldInterval) } }
+            }
+        }
+    }
+
+    private func changeSwipe(_ change: (inout SwipeSeek) -> Void) {
+        guard var next = swipe else { return }
+        let old = next.ms
+        change(&next)
+        guard next != swipe else { return }
+        swipe = next
+        if SwipeSeek.isNoticeable(
+            from: old, to: next.ms, marks: tags.map { Double($0.ms) }, lengthMs: next.lengthMs) { swipeTicks += 1 }
+        scrub(to: next.ms)
+    }
+
     private func scrub(to ms: Double) {
         if scrubbing == nil { preview.begin(item, map: model.seekMap) }
         let clamped = min(max(0, ms), Double(model.lengthMs))
@@ -172,14 +226,7 @@ struct PlayerView: View {
     }
 
     @ViewBuilder private var notice: some View {
-        if model.hasFailed {
-            Label("재생하지 못했습니다. 설정 → 진단에서 로그를 확인하세요.", systemImage: "exclamationmark.triangle")
-                .font(.subheadline)
-                .padding()
-                .glassEffect(.regular, in: .rect(cornerRadius: 18))
-                .padding(.bottom, 140)
-                .allowsHitTesting(false)
-        } else if model.isWaiting, !showControls, scrubbing == nil {
+        if model.isWaiting, !showControls, scrubbing == nil {
             ProgressView().controlSize(.large).allowsHitTesting(false)
         }
     }
@@ -189,15 +236,27 @@ struct PlayerView: View {
     private var controls: some View {
         let isScrubbing = scrubbing != nil
         return GlassEffectContainer(spacing: 4) {
-            VStack(alignment: .leading) {
+            VStack(alignment: .leading, spacing: 6) {
                 if showControls, !isScrubbing { topBar }
-                if showStats { StatsPanel(model: model) }
+                if model.hasFailed {
+                    failure
+                } else if showStats {
+                    StatsPanel(model: model, isWide: isLandscape)
+                }
                 Spacer(minLength: 0)
                 if showControls, !isScrubbing { transport }
                 Spacer(minLength: 0)
                 if showControls || isScrubbing { bottomBar }
             }
         }
+    }
+
+    private var failure: some View {
+        Label("재생하지 못했습니다. 설정 → 진단에서 로그를 확인하세요.", systemImage: "exclamationmark.triangle")
+            .font(.subheadline)
+            .padding(12)
+            .glassEffect(.regular, in: .rect(cornerRadius: 18))
+            .allowsHitTesting(false)
     }
 
     private var topBar: some View {
@@ -212,6 +271,11 @@ struct PlayerView: View {
                 .frame(height: 44)
                 .glassEffect(.regular, in: .capsule)
             Spacer(minLength: 0)
+            Button { act(turnByHand) } label: {
+                Image(systemName: isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
+            }
+            .buttonStyle(GlassCircleStyle())
+            .accessibilityLabel(isLandscape ? "세로로 돌리기" : "가로로 돌리기")
             Button { act(toggleZoom) } label: {
                 Image(systemName: zoom.isFit
                     ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left")

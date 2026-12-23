@@ -6,6 +6,10 @@ struct FolderEntry: Identifiable, Hashable {
     let name: String
     let isFolder: Bool
     var id: URL { url }
+
+    func playItem(options: [String: Any]) -> PlayItem {
+        PlayItem(title: name, url: url, options: options, source: .smb(path: url.path))
+    }
 }
 
 enum LoadState: Equatable {
@@ -21,8 +25,11 @@ final class FolderLoader: NSObject, ObservableObject, VLCMediaDelegate {
     @Published private(set) var state: LoadState = .idle
     private(set) var url: URL?
     private var media: VLCMedia?
+    private var finished: (() -> Void)?
 
-    func load(_ url: URL, options: [String: Any]) {
+    /// `finished` is called once, whether or not the folder could be read.
+    func load(_ url: URL, options: [String: Any], finished: (() -> Void)? = nil) {
+        self.finished = finished
         state = .loading
         self.url = url
         let media = VLCMedia(url: url)
@@ -63,10 +70,18 @@ final class FolderLoader: NSObject, ObservableObject, VLCMediaDelegate {
         }
         state = .loaded
         AppLog.shared.add("폴더 항목 \(entries.count)개")
+        reportFinished()
     }
 
     private func fail(_ message: String) {
         state = .failed(message)
         AppLog.shared.add(message)
+        reportFinished()
+    }
+
+    private func reportFinished() {
+        let report = finished
+        finished = nil
+        report?()
     }
 }

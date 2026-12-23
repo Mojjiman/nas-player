@@ -3,11 +3,13 @@ import SwiftUI
 
 @main
 struct NasPlayerApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var settings = ServerSettings()
     @StateObject private var playback = PlaybackSettings()
     @StateObject private var tags = TagStore()
     @StateObject private var watched = HistoryStore()
     @StateObject private var thumbnails = ThumbnailStore()
+    @StateObject private var folderChoices = FolderChoiceStore()
 
     init() {
         VLCLibrary.shared().loggers = [VLCLogBridge()]
@@ -21,6 +23,7 @@ struct NasPlayerApp: App {
                 .environmentObject(tags)
                 .environmentObject(watched)
                 .environmentObject(thumbnails)
+                .environmentObject(folderChoices)
         }
     }
 }

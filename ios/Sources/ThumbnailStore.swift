@@ -13,6 +13,7 @@ final class ThumbnailStore: ObservableObject {
     var isPaused = false { didSet { giveTurn() } }
 
     private let folder = URL.cachesDirectory.appendingPathComponent(AppConfig.thumbnailFolderName)
+    private var folderPicksURL: URL { folder.appendingPathComponent(AppConfig.folderPicksFileName) }
     private var lengthsURL: URL { folder.appendingPathComponent(AppConfig.thumbnailLengthsFileName) }
     private let memory = NSCache<NSString, UIImage>()
     /// Not tried again until the app restarts.
@@ -20,6 +21,11 @@ final class ThumbnailStore: ObservableObject {
     private var unmeasurable: Set<String> = []
     /// Have a picture, but a better one may lie beside the video by now.
     private var stale: Set<String> = []
+    /// Automatic pictures of folders, by path. Only a cache: the user's own choices are in `FolderChoiceStore`.
+    private var folderPicks: [String: FolderPick] = [:]
+    private var staleFolders: Set<String> = []
+    /// Folders that were just open: no need to list them again.
+    private var listed: [String: [FolderEntry]] = [:]
     private var waiting: [Waiter] = []
     /// Rows still without their picture, whether or not they are in the queue at this moment.
     private var missingPictures = 0
@@ -29,29 +35,38 @@ final class ThumbnailStore: ObservableObject {
     private var grabber: FrameGrabber?
     private var copier: FileCopier?
     private var probe: LengthProbe?
+    private var lister: FolderLoader?
 
-    private enum Work { case copy, frame, length }
+    /// Quick work is copying a picture or listing a folder.
+    private enum Work { case quick, frame, length }
 
     private struct Waiter {
         let id: UUID
         let work: Work
+        let order: Int
         let turn: CheckedContinuation<Bool, Never>
     }
 
     init() {
         memory.countLimit = AppConfig.thumbnailsInMemory
-        guard FileManager.default.fileExists(atPath: lengthsURL.path) else { return }
+        if let saved: [String: Int32] = read(lengthsURL) { lengths = saved }
+        if let saved: [String: FolderPick] = read(folderPicksURL) { folderPicks = saved }
+    }
+
+    private func read<Value: Decodable>(_ url: URL) -> Value? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         do {
-            lengths = try JSONDecoder().decode([String: Int32].self, from: Data(contentsOf: lengthsURL))
+            return try JSONDecoder().decode(Value.self, from: Data(contentsOf: url))
         } catch {
-            AppLog.shared.add("영상 길이 목록을 읽지 못했습니다: \(error.localizedDescription)")
+            AppLog.shared.add("\(url.lastPathComponent)을 읽지 못했습니다: \(error.localizedDescription)")
+            return nil
         }
     }
 
     func lengthMs(for source: VideoSource) -> Int32 { lengths[Self.key(source)] ?? 0 }
 
     /// nil when there is no picture, or when the row that asked has gone.
-    func picture(for item: PlayItem) async -> UIImage? {
+    func picture(for item: PlayItem, order: Int = 0) async -> UIImage? {
         let key = Self.key(item.source)
         if !stale.contains(key), let picture = await stored(key) { return picture }
         guard !failed.contains(key) else { return nil }
@@ -61,17 +76,17 @@ final class ThumbnailStore: ObservableObject {
             missingPictures -= 1
             giveTurn()
         }
-        if let picture = await inTurn(.copy, key, { await self.copy(item, key) }) { return picture }
+        if let picture = await inTurn(.quick, order, key, { await self.copy(item, key) }) { return picture }
         guard !Task.isCancelled else { return nil }
         stale.remove(key)
-        return await inTurn(.frame, key) { await self.grab(item, key) }
+        return await inTurn(.frame, order, key) { await self.grab(item, key) }
     }
 
     /// Only for rows on the screen, and only after their pictures.
-    func measureLength(of item: PlayItem) async {
+    func measureLength(of item: PlayItem, order: Int) async {
         let key = Self.key(item.source)
         guard case .smb = item.source, item.knownLengthMs <= 0, lengths[key] == nil,
-              !unmeasurable.contains(key), !Task.isCancelled, await waitForTurn(.length) else { return }
+              !unmeasurable.contains(key), !Task.isCancelled, await waitForTurn(.length, order) else { return }
         defer { endTurn(.length) }
         guard !Task.isCancelled, lengths[key] == nil else { return }
         let map: TimeMap? = await withCheckedContinuation { done in
@@ -82,8 +97,12 @@ final class ThumbnailStore: ObservableObject {
     }
 
     /// Pictures beside a video can appear later or be replaced by hand.
-    func refresh(_ sources: [VideoSource]) {
-        let keys = sources.map(Self.key)
+    func refresh(_ entries: [FolderEntry]) {
+        let folders = entries.filter(\.isFolder).map(\.url.path)
+        folders.forEach { listed[$0] = nil }
+        staleFolders.formUnion(folders)
+        let videos = entries.filter { !$0.isFolder }.map(\.url.path) + folders.compactMap { folderPicks[$0]?.videoPath }
+        let keys = videos.map { Self.key(.smb(path: $0)) }
         stale.formUnion(keys)
         failed.subtract(keys)
         round += 1
@@ -95,6 +114,8 @@ final class ThumbnailStore: ObservableObject {
         unmeasurable = []
         stale = []
         lengths = [:]
+        folderPicks = [:]
+        listed = [:]
         guard FileManager.default.fileExists(atPath: folder.path) else { return }
         do {
             try FileManager.default.removeItem(at: folder)
@@ -134,10 +155,14 @@ final class ThumbnailStore: ObservableObject {
     private func setLength(_ ms: Int32, _ key: String) {
         guard ms > 0 else { return }
         lengths[key] = ms
+        save(lengths, to: lengthsURL)
+    }
+
+    private func save<Value: Encodable>(_ value: Value, to url: URL) {
         do {
-            write(try JSONEncoder().encode(lengths), to: lengthsURL)
+            write(try JSONEncoder().encode(value), to: url)
         } catch {
-            AppLog.shared.add("영상 길이 목록을 만들지 못했습니다: \(error.localizedDescription)")
+            AppLog.shared.add("\(url.lastPathComponent)을 만들지 못했습니다: \(error.localizedDescription)")
         }
     }
 
@@ -150,10 +175,82 @@ final class ThumbnailStore: ObservableObject {
         }
     }
 
+    // MARK: Folders
+
+    /// The next time its card is shown, the folder's picture is chosen anew from these.
+    func wasListed(_ url: URL, entries: [FolderEntry]) {
+        listed[url.path] = entries
+        staleFolders.insert(url.path)
+    }
+
+    /// Shows the remembered picture at once and a better one later. nil means a folder without videos.
+    func folderPicture(
+        for folder: FolderEntry, settings: ServerSettings, order: Int, show: (UIImage?) -> Void
+    ) async {
+        let path = folder.url.path
+        func item(_ pick: FolderPick) -> PlayItem? {
+            pick.videoPath.flatMap { settings.playItem(source: .smb(path: $0), title: pick.title, lengthMs: 0) }
+        }
+        if let known = folderPicks[path] {
+            guard staleFolders.contains(path) else {
+                if let video = item(known) { show(await picture(for: video, order: order)) }
+                return
+            }
+            if let video = item(known), let picture = await stored(Self.key(video.source)) { show(picture) }
+        }
+        guard let pick = await self.pick(folder, options: settings.smbOptions, order), !Task.isCancelled else { return }
+        folderPicks[path] = pick
+        listed[path] = nil
+        staleFolders.remove(path)
+        save(folderPicks, to: folderPicksURL)
+        guard let video = item(pick) else { return show(nil) }
+        if let picture = await self.picture(for: video, order: order) { show(picture) }
+    }
+
+    /// nil when the folder could not be read or its card has gone.
+    private func pick(_ folder: FolderEntry, options: [String: Any], _ order: Int) async -> FolderPick? {
+        var found = listed[folder.url.path]
+        if found == nil { found = await list(folder.url, options, order) }
+        guard let entries = found else { return nil }
+        var videos = entries.filter { !$0.isFolder }
+        if videos.isEmpty {
+            let inside = NewestFirst.sorted(entries.filter(\.isFolder), name: \.name)
+            for next in inside.prefix(AppConfig.folderDepthTries) {
+                guard let deeper = await list(next.url, options, order) else { return nil }
+                videos = deeper.filter { !$0.isFolder }
+                if !videos.isEmpty { break }
+            }
+        }
+        videos = NewestFirst.sorted(videos, name: \.name)
+        guard let newest = videos.first else { return FolderPick() }
+        for video in videos.prefix(AppConfig.folderVideoTries) {
+            let item = video.playItem(options: options)
+            let key = Self.key(item.source)
+            var hasPicture = await stored(key) != nil
+            if !hasPicture { hasPicture = await inTurn(.quick, order, key, { await self.copy(item, key) }) != nil }
+            if hasPicture { return FolderPick(videoPath: video.url.path, title: video.name) }
+            if Task.isCancelled { return nil }
+        }
+        return FolderPick(videoPath: newest.url.path, title: newest.name)
+    }
+
+    private func list(_ url: URL, _ options: [String: Any], _ order: Int) async -> [FolderEntry]? {
+        guard await waitForTurn(.quick, order) else { return nil }
+        defer { endTurn(.quick) }
+        guard !Task.isCancelled else { return nil }
+        let loader = FolderLoader()
+        lister = loader
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            loader.load(url, options: options) { done.resume() }
+        }
+        lister = nil
+        return loader.state == .loaded ? loader.entries : nil
+    }
+
     // MARK: Turns
 
-    private func inTurn(_ work: Work, _ key: String, _ make: () async -> UIImage?) async -> UIImage? {
-        guard await waitForTurn(work) else { return nil }
+    private func inTurn(_ work: Work, _ order: Int, _ key: String, _ make: () async -> UIImage?) async -> UIImage? {
+        guard await waitForTurn(work, order) else { return nil }
         defer { endTurn(work) }
         guard !Task.isCancelled, !failed.contains(key) else { return nil }
         // Another row may have asked for the same video in the meantime.
@@ -162,11 +259,11 @@ final class ThumbnailStore: ObservableObject {
     }
 
     /// False when the row that asked went away first; then there is no turn to end.
-    private func waitForTurn(_ work: Work) async -> Bool {
+    private func waitForTurn(_ work: Work, _ order: Int) async -> Bool {
         let id = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (turn: CheckedContinuation<Bool, Never>) in
-                waiting.append(Waiter(id: id, work: work, turn: turn))
+                waiting.append(Waiter(id: id, work: work, order: order, turn: turn))
                 giveTurn()
             }
         } onCancel: {
@@ -174,27 +271,29 @@ final class ThumbnailStore: ObservableObject {
         }
     }
 
-    /// The newest request first: that is what the user is looking at. Copying is quick and never
+    /// From the top of the list down; rows that scrolled away have left the queue. Among equals the
+    /// newest request comes first, since `List` starts its rows from the bottom. Copying is quick and never
     /// waits for the slow work of opening a video, which starts only when no copy is left to do.
     private func giveTurn() {
         guard !isPaused else { return }
-        if !isCopying, let turn = takeNewest(.copy) {
+        if !isCopying, let turn = takeNext(.quick) {
             isCopying = true
             turn.resume(returning: true)
         }
         guard !isCopying, !isOpeningVideo else { return }
-        if let turn = takeNewest(.frame) ?? (missingPictures == 0 ? takeNewest(.length) : nil) {
+        if let turn = takeNext(.frame) ?? (missingPictures == 0 ? takeNext(.length) : nil) {
             isOpeningVideo = true
             turn.resume(returning: true)
         }
     }
 
-    private func takeNewest(_ work: Work) -> CheckedContinuation<Bool, Never>? {
-        waiting.lastIndex { $0.work == work }.map { waiting.remove(at: $0).turn }
+    private func takeNext(_ work: Work) -> CheckedContinuation<Bool, Never>? {
+        guard let first = waiting.filter({ $0.work == work }).map(\.order).min() else { return nil }
+        return waiting.lastIndex { $0.work == work && $0.order == first }.map { waiting.remove(at: $0).turn }
     }
 
     private func endTurn(_ work: Work) {
-        if work == .copy { isCopying = false } else { isOpeningVideo = false }
+        if work == .quick { isCopying = false } else { isOpeningVideo = false }
         giveTurn()
     }
 
@@ -214,7 +313,7 @@ final class ThumbnailStore: ObservableObject {
             kind = "가로 그림"
             full = await sidePicture(of: item, suffix: AppConfig.fanartSuffix)
         }
-        guard let full, let picture = await Self.shrunk(full) else { return nil }
+        guard let full, let picture = await full.shrunk(toWidth: AppConfig.thumbnailSize.width) else { return nil }
         store(picture, key)
         stale.remove(key)
         AppLog.shared.add("썸네일(\(kind)) \(Self.seconds(since: startedAt)): \(item.title)")
@@ -276,20 +375,13 @@ final class ThumbnailStore: ObservableObject {
         String(format: "%.1f초", Date().timeIntervalSince(start))
     }
 
-    private static func shrunk(_ full: UIImage) async -> UIImage? {
-        guard full.size.width > 0 else { return nil }
-        let width = AppConfig.thumbnailSize.width
-        return await full.byPreparingThumbnail(
-            ofSize: CGSize(width: width, height: width * full.size.height / full.size.width))
-    }
-
     private func download(_ item: PlayItem, _ key: String) async -> UIImage? {
         guard let url = item.coverURL else { return nil }
         do {
             let request = URLRequest(url: url, timeoutInterval: AppConfig.stashTimeout)
             let (data, response) = try await URLSession.shared.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard status == 200, let full = UIImage(data: data), let picture = await Self.shrunk(full) else {
+            guard status == 200, let full = UIImage(data: data), let picture = await full.shrunk(toWidth: AppConfig.thumbnailSize.width) else {
                 failed.insert(key)
                 AppLog.shared.add("Stash 그림을 받지 못했습니다 (HTTP \(status)): \(item.title)")
                 return nil

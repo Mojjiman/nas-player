@@ -71,5 +71,74 @@ check(picture("smb://host/a.b/c") == nil, "확장자가 없을 때")
 
 check(CGRect(origin: .zero, size: AppConfig.posterSize).contains(AppConfig.posterScene), "자를 자리는 그림 안")
 
+check(NewestFirst.date(in: "방송 20261203_2115.ts") == "20261203211500", "날짜와 시각")
+check(NewestFirst.date(in: "20261203_211530 a.ts") == "20261203211530", "초까지")
+check(NewestFirst.date(in: "a_20261203.mkv") == "20261203000000", "날짜만")
+check(NewestFirst.date(in: "a 20261399.ts") == nil && NewestFirst.date(in: "123456789012.ts") == nil, "날짜가 아닌 숫자")
+let names = ["z.ts", "b 20260101.ts", "a 20261203_0900.ts", "part 2.ts", "c 20261203_2100.ts", "part 10.ts"]
+check(NewestFirst.sorted(names, name: { $0 }) == [
+    "c 20261203_2100.ts", "a 20261203_0900.ts", "b 20260101.ts", "z.ts", "part 10.ts", "part 2.ts",
+], "최신 순서")
+do {
+    var choices = FolderChoices()
+    choices.byFolder = ["/a": .video(path: "/a/b.ts", title: "b"), "/c": .photo(file: "x.jpg")]
+    check(try JSONDecoder().decode(FolderChoices.self, from: JSONEncoder().encode(choices)) == choices, "고른 그림 저장")
+} catch {
+    check(false, "JSON: \(error)")
+}
+
+/// Drags at an even speed, 60 events a second, and returns how far the time moved.
+func drag(_ seek: inout SwipeSeek, points: Double, speed: Double, from start: Double = 0, x: Double = 400, clock: inout Double) -> Double {
+    let before = seek.ms
+    let count = max(1, Int((abs(points) / speed * 60).rounded()))
+    for n in 1...count {
+        clock += 1.0 / 60
+        let total = start + points * Double(n) / Double(count)
+        seek.move(step: points / Double(count), total: total, x: x, width: 800, at: clock)
+    }
+    return seek.ms - before
+}
+let hours = 5 * 3_600_000.0
+var clock = 0.0
+check(SwipeSeek(fromMs: 0, lengthMs: 0, at: 0) == nil, "길이를 모르면 밀어서 이동하지 않는다")
+var slow = SwipeSeek(fromMs: hours / 2, lengthMs: hours, at: clock)!
+let slowMove = drag(&slow, points: 80, speed: 80, clock: &clock)
+check(slowMove > 5_900 && slowMove < 6_700, "천천히 밀면 화면 폭의 10%가 약 6초: \(slowMove)")
+var fast = SwipeSeek(fromMs: 0, lengthMs: hours, at: clock)!
+let fastMove = drag(&fast, points: 400, speed: 2000, clock: &clock)
+check(fastMove > 0.12 * hours && fastMove < 0.4 * hours, "빠르게 반 화면을 밀면 크게 간다: \(fastMove / hours)")
+let back = drag(&fast, points: -40, speed: 60, from: 400, clock: &clock)
+check(back < -3_000 && back > -0.05 * hours, "되돌리며 늦추면 세밀하게 움직인다: \(back)")
+check(SwipeSeek.msPerWidth(speed: 50, lengthMs: hours) == 60_000, "느린 쪽 끝")
+check(abs(SwipeSeek.msPerWidth(speed: 9000, lengthMs: hours) - hours / 2) < 1, "빠른 쪽 끝")
+check(abs(SwipeSeek.msPerWidth(speed: 9000, lengthMs: 240_000) - 180_000) < 1, "빠른 쪽은 적어도 3분")
+check(SwipeSeek.msPerWidth(speed: 9000, lengthMs: 30_000) <= 30_000.001, "짧은 영상은 길이를 넘지 않는다")
+var short = SwipeSeek(fromMs: 0, lengthMs: 30_000, at: clock)!
+check(drag(&short, points: 400, speed: 2000, clock: &clock) <= 15_001, "짧은 영상은 화면 폭에 길이만큼")
+var end = SwipeSeek(fromMs: hours - 1000, lengthMs: hours, at: clock)!
+_ = drag(&end, points: 300, speed: 2000, clock: &clock)
+check(end.ms == hours, "끝에서 멈춘다")
+check(drag(&end, points: -10, speed: 600, from: 300, clock: &clock) < -500, "끝에서 되돌리면 바로 움직인다")
+var begin = SwipeSeek(fromMs: 1000, lengthMs: hours, at: clock)!
+_ = drag(&begin, points: -300, speed: 2000, clock: &clock)
+check(begin.ms == 0 && drag(&begin, points: 10, speed: 600, from: -300, clock: &clock) > 500, "처음에서도 같다")
+var edge = SwipeSeek(fromMs: 0, lengthMs: hours, at: clock)!
+_ = drag(&edge, points: 100, speed: 100, x: 790, clock: &clock)
+let atEdge = edge.ms
+edge.hold(seconds: 1)
+check(abs(edge.ms - atEdge - 0.02 * hours) < 1, "가장자리에 머물면 계속 간다")
+_ = drag(&edge, points: -5, speed: 100, from: 100, x: 785, clock: &clock)
+let released = edge.ms
+edge.hold(seconds: 1)
+check(edge.ms == released, "되돌리면 멈춘다")
+var inward = SwipeSeek(fromMs: hours / 2, lengthMs: hours, at: clock)!
+_ = drag(&inward, points: -20, speed: 100, x: 780, clock: &clock)
+let started = inward.ms
+inward.hold(seconds: 1)
+check(inward.ms == started, "가장자리에서 시작한 것만으로는 움직이지 않는다")
+check(SwipeSeek.isNoticeable(from: 10, to: 30, marks: [20], lengthMs: 100), "태그를 지날 때")
+check(!SwipeSeek.isNoticeable(from: 10, to: 15, marks: [20], lengthMs: 100), "아무것도 지나지 않을 때")
+check(SwipeSeek.isNoticeable(from: 90, to: 100, marks: [], lengthMs: 100), "끝에 닿을 때")
+
 if failures > 0 { exit(1) }
 print("모두 맞음")

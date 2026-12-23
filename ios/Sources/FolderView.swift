@@ -41,33 +41,34 @@ struct FolderView: View {
     @EnvironmentObject private var thumbnails: ThumbnailStore
     @StateObject private var loader = FolderLoader()
     @State private var search = ""
+    @State private var opened: FolderEntry?
+    @State private var choosing: FolderEntry?
+    @State private var width: CGFloat = 0
 
     private var entries: [FolderEntry] {
         search.isEmpty ? loader.entries : loader.entries.filter { $0.name.localizedCaseInsensitiveContains(search) }
     }
 
     var body: some View {
-        List {
-            if case .failed(let message) = loader.state {
-                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-            }
-            ForEach(entries) { entry in
-                if entry.isFolder {
-                    NavigationLink {
-                        FolderView(url: entry.url, title: entry.name, play: play)
-                    } label: {
-                        Label(entry.name, systemImage: "folder.fill")
+        let folders = entries.filter(\.isFolder)
+        let videos = entries.filter { !$0.isFolder }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                if case .failed(let message) = loader.state {
+                    Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
+                if !folders.isEmpty { grid(folders) }
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    ForEach(Array(videos.enumerated()), id: \.element.id) { order, video in
+                        VideoRow(
+                            item: video.playItem(options: settings.smbOptions), order: folders.count + order, play: play)
                     }
-                } else {
-                    VideoRow(
-                        item: PlayItem(
-                            title: entry.name, url: entry.url, options: settings.smbOptions,
-                            source: .smb(path: entry.url.path)),
-                        play: play)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
         }
-        .listStyle(.plain)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .overlay {
             if loader.state == .loading { ProgressView() }
             if loader.state == .loaded, loader.entries.isEmpty {
@@ -76,16 +77,33 @@ struct FolderView: View {
                 ContentUnavailableView.search(text: search)
             }
         }
+        .navigationDestination(item: $opened) { FolderView(url: $0.url, title: $0.name, play: play) }
+        .sheet(item: $choosing) { FolderPictureSheet(folder: $0) }
+        .onChange(of: loader.state) { _, state in
+            if state == .loaded { thumbnails.wasListed(url, entries: loader.entries) }
+        }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "이 폴더에서 찾기")
         .refreshable {
-            thumbnails.refresh(loader.entries.filter { !$0.isFolder }.map { .smb(path: $0.url.path) })
+            thumbnails.refresh(loader.entries)
             loader.load(url, options: settings.smbOptions)
         }
         .onAppear {
             // The address can change in the settings tab while this folder stays open.
             if loader.url != url { loader.load(url, options: settings.smbOptions) }
+        }
+    }
+
+    private func grid(_ folders: [FolderEntry]) -> some View {
+        let count = max(AppConfig.folderColumns, Int(width / AppConfig.folderCardWidth))
+        return LazyVGrid(
+            columns: Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: count),
+            alignment: .leading, spacing: 18
+        ) {
+            ForEach(Array(folders.enumerated()), id: \.element.id) { order, folder in
+                FolderCard(folder: folder, order: order) { opened = folder } choosePicture: { choosing = folder }
+            }
         }
     }
 }
