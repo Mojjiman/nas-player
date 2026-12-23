@@ -1,7 +1,37 @@
 import SwiftUI
 
+/// Holds the video being watched, which can be changed for another one from the same folder.
+struct PlayerScreen: View {
+    @State private var item: PlayItem
+    /// The button was used: the shape of the picture no longer decides, also for the videos after this one.
+    @State private var isTurnedByHand = false
+    @StateObject private var folder = FolderLoader()
+
+    init(first: PlayItem) { _item = State(initialValue: first) }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            // A new video starts with a new player and a clean screen.
+            PlayerView(item: item, folder: folder, play: { item = $0 }, isTurnedByHand: $isTurnedByHand).id(item.id)
+        }
+        // Here, because the next video begins before the last one has gone.
+        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+            ScreenOrientation.release()
+        }
+    }
+}
+
 struct PlayerView: View {
+    private enum Panel { case tags, videos }
+
     let item: PlayItem
+    /// The folder of the video, read when its list is opened.
+    let folder: FolderLoader
+    let play: (PlayItem) -> Void
+    @Binding var isTurnedByHand: Bool
     @StateObject private var model = PlayerModel()
     /// For recordings on the NAS; everything else has the small picture of `preview`.
     @StateObject private var reader = ScrubReader()
@@ -23,6 +53,12 @@ struct PlayerView: View {
     @State private var dragFromMs: Int32 = 0
     /// The picture from the lists, until the preview has its own.
     @State private var thumbnail: UIImage?
+    /// The finger was pulled up from the seek bar: letting go now changes nothing.
+    @State private var isCancelling = false
+    /// What the taps on one side have added up to, while that is shown.
+    @State private var skips: SkipSeries?
+    /// A finger rests on the picture and the video runs faster.
+    @State private var isHurrying = false
     @State private var swipe: SwipeSeek?
     @State private var swipeHold: Task<Void, Never>?
     /// Runs while the finger rests during a drag.
@@ -30,7 +66,7 @@ struct PlayerView: View {
     /// Changes when a swipe passes a tag or reaches an end, for a light tick.
     @State private var swipeTicks = 0
     @State private var hideTask: Task<Void, Never>?
-    @State private var showTags = false
+    @State private var panel: Panel?
     @State private var editing = TagEditing()
     /// The tag just made, while its note is shown.
     @State private var savedTag: TagMoment?
@@ -39,8 +75,6 @@ struct PlayerView: View {
     /// Kept apart from `zoom`, so that turning the phone fills the new shape again.
     @State private var fills = false
     @State private var screen = CGSize.zero
-    /// The button was used: the shape of the picture no longer decides.
-    @State private var isTurnedByHand = false
     /// Where the seek bar's line is, for the preview above it.
     @State private var track = CGRect.zero
     /// The app is not on the screen, or has not opened the video again yet.
@@ -63,15 +97,18 @@ struct PlayerView: View {
 
     private var needsPreview: Bool { showControls && model.isSettled && !isAway }
 
+    /// Pictures for the list of videos are fetched only while it is open and the video itself lacks nothing.
+    private var fetchesPictures: Bool { panel == .videos && !model.isWaiting && scrubbing == nil && !isAway }
+
     private var isNeededNow: Bool { needsPreview || scrubbing != nil }
 
     /// While true the controls stay on the screen.
     private var holdsControls: Bool {
-        scrubbing != nil || showMenu || showTags || editing.renaming != nil || model.hasEnded || model.hasFailed
+        scrubbing != nil || showMenu || panel != nil || editing.renaming != nil || model.hasEnded || model.hasFailed
     }
 
     /// Everything on the screen, with what belongs to the tags.
-    private var stage: some View {
+    private var layers: some View {
         ZStack {
             // VLC draws only into a view that is on the screen; the black hides it until a drag shows it.
             if scrubbing == nil {
@@ -83,6 +120,7 @@ struct PlayerView: View {
             ZStack {
                 VideoSurface(view: model.surface)
                 if scrubbing != nil, reader.isUsable, let picture = reader.picture { scrubPicture(picture.image) }
+                if isCancelling { Color.black.opacity(0.6) }
             }
             .scaleEffect(zoom.scale)
             .offset(zoom.offset)
@@ -90,11 +128,12 @@ struct PlayerView: View {
             .allowsHitTesting(false)
             gestures
             notice
+            touchNotes
             if showControls, scrubbing == nil { centred { transport } }
             HStack(spacing: Self.panelGap) {
                 controls
-                if showTags, isLandscape {
-                    tagPanel
+                if let panel, isLandscape {
+                    list(panel)
                         .frame(width: AppConfig.tagPanelWidth)
                         .glassEffect(.regular, in: .rect(cornerRadius: 28))
                         .transition(.sliding(from: .trailing, reduced: reducesMotion))
@@ -106,18 +145,35 @@ struct PlayerView: View {
         .tagEditing($editing)
         // Turned upright the panel would cover the picture; a sheet leaves it free.
         .sheet(isPresented: Binding(
-            get: { showTags && !isLandscape }, set: { if !$0, !isLandscape { showTags = false } })
+            get: { panel != nil && !isLandscape }, set: { if !$0, !isLandscape { panel = nil } })
         ) {
-            tagPanel
-                .presentationDetents([.medium, .large])
-                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+            if let panel {
+                list(panel)
+                    .presentationDetents([.medium, .large])
+                    .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+            }
         }
-        .animation(.snappy, value: savedTag)
-        .task(id: savedTag) {
-            guard savedTag != nil else { return }
-            try? await Task.sleep(for: .seconds(AppConfig.tagToastTime))
-            if !Task.isCancelled { savedTag = nil }
-        }
+    }
+
+    /// The layers with what changes on them by itself.
+    private var stage: some View {
+        layers
+            .animation(.snappy, value: savedTag)
+            .task(id: savedTag) {
+                guard savedTag != nil else { return }
+                try? await Task.sleep(for: .seconds(AppConfig.tagToastTime))
+                if !Task.isCancelled { savedTag = nil }
+            }
+            .animation(.snappy, value: skips == nil)
+            .animation(.snappy, value: isHurrying)
+            .task(id: skips) {
+                guard skips != nil else { return }
+                try? await Task.sleep(for: .seconds(AppConfig.tapSeriesGap))
+                if !Task.isCancelled { skips = nil }
+            }
+            .onChange(of: fetchesPictures) { _, fetches in thumbnails.isPaused = !fetches }
+            .sensoryFeedback(.impact, trigger: isHurrying) { _, isHurrying in isHurrying }
+            .sensoryFeedback(.impact, trigger: isCancelling)
     }
 
     var body: some View {
@@ -136,7 +192,6 @@ struct PlayerView: View {
                 preview.stop()
                 reader.stop()
                 model.stop()
-                ScreenOrientation.release()
             }
             .onChange(of: needsPreview) { _, isNeeded in
                 if isNeeded {
@@ -190,6 +245,7 @@ struct PlayerView: View {
             swipeHold?.cancel()
             swipe = nil
             if scrubbing != nil { endScrubbing(seeks: false) }
+            hold(false)
             model.leave()
             preview.stop()
             reader.hangUp()
@@ -204,8 +260,25 @@ struct PlayerView: View {
     private var tagPanel: some View {
         TagPanel(
             moments: moments, item: item, positionMs: model.positionMs, seek: { model.seek(toMs: $0) },
-            close: { withAnimation(.snappy) { showTags = false } })
+            close: closePanel)
     }
+
+    @ViewBuilder private func list(_ panel: Panel) -> some View {
+        switch panel {
+        case .tags: tagPanel
+        case .videos: VideoPanel(folder: folder, item: item, play: change, close: closePanel)
+        }
+    }
+
+    private func change(to next: PlayItem) {
+        // A sheet would outlive the screen that shows it.
+        panel = nil
+        play(next)
+    }
+
+    private func toggle(_ next: Panel) { withAnimation(.snappy) { panel = panel == next ? nil : next } }
+
+    private func closePanel() { withAnimation(.snappy) { panel = nil } }
 
     private func addTag() {
         let added = store.change {
@@ -221,7 +294,7 @@ struct PlayerView: View {
             VStack {
                 GlassToast(text: "\(Clock.text(savedTag.tag.ms)) 저장됨", action: "이름 붙이기") {
                     // Only one sheet at a time.
-                    if !isLandscape { showTags = false }
+                    if !isLandscape { panel = nil }
                     editing.renaming = savedTag
                     self.savedTag = nil
                 } picture: {
@@ -251,6 +324,8 @@ struct PlayerView: View {
         watched.change { $0.opened(item.source, title: item.title) }
         turnToFit()
         fills = playback.fillsScreen
+        // Until the list of videos is opened, also when this one was chosen from it.
+        thumbnails.isPaused = true
         model.otherReaders = { [weak preview] in preview?.summary ?? "" }
         reader.use(item)
         model.start(known, fromMs: startMs, rate: playback.rate)
@@ -279,7 +354,9 @@ struct PlayerView: View {
     private var gestures: some View {
         PictureGestures(
             tapped: toggleControls,
-            doubleTapped: toggleZoom,
+            doubleTapped: doubleTapped,
+            tappedAgain: { skip(isForward: skips?.isForward) },
+            held: hold,
             pinched: { factor, middle, moved in
                 zoom = pictureFrame.pinched(zoom, by: factor, at: middle, moved: moved)
             },
@@ -327,10 +404,7 @@ struct PlayerView: View {
     }
 
     private func toggleControls() {
-        if showTags {
-            withAnimation(.snappy) { showTags = false }
-            return
-        }
+        if panel != nil { return closePanel() }
         withAnimation { showControls.toggle() }
         if showControls { scheduleHide() }
     }
@@ -369,6 +443,38 @@ struct PlayerView: View {
         scrub(to: next.ms)
     }
 
+    private func doubleTapped(at point: CGPoint, width: CGFloat) -> Bool {
+        guard let isForward = SkipSeries.isForward(x: point.x, width: width) else {
+            toggleZoom()
+            return false
+        }
+        skips = nil
+        skip(isForward: isForward)
+        return true
+    }
+
+    private func skip(isForward: Bool?) {
+        guard let isForward else { return }
+        var next = skips ?? SkipSeries(isForward: isForward)
+        next.add(playback.skipSeconds)
+        skips = next
+        model.skip(seconds: Int32(isForward ? playback.skipSeconds : -playback.skipSeconds))
+        scheduleHide()
+    }
+
+    /// Only a video that runs can run faster.
+    private func hold(_ isResting: Bool) {
+        guard isResting != isHurrying, !isResting || (model.isPlaying && scrubbing == nil) else { return }
+        isHurrying = isResting
+        model.hurry(isResting ? playback.holdRate : nil)
+    }
+
+    /// The jump waits until the finger comes back down or is lifted.
+    private func setCancelling(_ value: Bool) {
+        isCancelling = value
+        if value { restTask?.cancel() }
+    }
+
     private func scrub(to ms: Double) {
         let clamped = min(max(0, ms), Double(model.lengthMs))
         guard clamped != scrubbing else { return }
@@ -391,6 +497,7 @@ struct PlayerView: View {
         let targetMs = seeks ? scrubbing.map { Int32($0) } : nil
         model.letGo(at: targetMs.map(place), picture: targetMs.flatMap(lastPicture))
         scrubbing = nil
+        isCancelling = false
         preview.end()
         reader.end()
     }
@@ -435,6 +542,26 @@ struct PlayerView: View {
         }
     }
 
+    /// What a finger on the picture is doing.
+    @ViewBuilder private var touchNotes: some View {
+        if let skips {
+            Label("\(skips.seconds)초", systemImage: skips.isForward ? "forward.fill" : "backward.fill")
+                .font(.title3.weight(.semibold).monospacedDigit())
+                .contentTransition(.numericText())
+                .touchNote()
+                .frame(maxWidth: .infinity, alignment: skips.isForward ? .trailing : .leading)
+                .padding(.horizontal, 48)
+                .accessibilityLabel("\(skips.seconds)초 \(skips.isForward ? "앞으로" : "뒤로")")
+        }
+        if isHurrying {
+            Label(PlaybackSettings.rateText(playback.holdRate), systemImage: "forward.fill")
+                .font(.headline.monospacedDigit())
+                .touchNote()
+                .frame(maxHeight: .infinity, alignment: .top)
+                .padding(.top, showControls ? 68 : 16)
+        }
+    }
+
     // MARK: Controls
 
     /// Puts something into the middle of the whole screen, not of the safe area, whatever the bars take up.
@@ -443,7 +570,7 @@ struct PlayerView: View {
         let content = content()
         return GeometryReader { area in
             let insets = area.safeAreaInsets
-            let right = showTags && isLandscape
+            let right = panel != nil && isLandscape
                 ? area.size.width - Self.margin - AppConfig.tagPanelWidth - Self.panelGap
                 : area.size.width + insets.trailing
             content.position(x: (right - insets.leading) / 2, y: (area.size.height + insets.bottom - insets.top) / 2)
@@ -541,11 +668,14 @@ struct PlayerView: View {
     private var bottomBar: some View {
         VStack(spacing: 6) {
             if let scrubbing {
-                previewRow(ms: scrubbing)
+                // Swiping on the picture has no bar to pull away from.
+                if swipe == nil { CancelHint(isActive: isCancelling, fromMs: dragFromMs) }
+                previewRow(ms: scrubbing).opacity(isCancelling ? 0 : 1)
             } else {
                 HStack(spacing: 10) {
                     if !tags.isEmpty { tagsButton }
                     Spacer(minLength: 0)
+                    if case .smb = item.source { videosButton }
                     Button { act(addTag) } label: {
                         Image(systemName: "bookmark").symbolEffect(.bounce, value: reducesMotion ? 0 : savedCount)
                     }
@@ -560,12 +690,12 @@ struct PlayerView: View {
 
     /// The glass is slimmer than what can be touched.
     private var timeRow: some View {
-        let ms = scrubbing ?? Double(model.positionMs)
+        let ms = isCancelling ? Double(dragFromMs) : scrubbing ?? Double(model.positionMs)
         return HStack(spacing: 12) {
             Text(Clock.text(Int32(ms))).fixedSize()
             SeekBar(
                 ms: ms, lengthMs: Double(model.lengthMs), marks: tags, isScrubbing: scrubbing != nil,
-                scrub: scrub, ended: endScrubbing)
+                scrub: scrub, cancelling: setCancelling, ended: endScrubbing)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.bottomSpace)) } action: { track = $0 }
             Button { act { showsRemaining.toggle() } } label: {
                 Text(lengthText(atMs: Int32(ms)))
@@ -618,8 +748,14 @@ struct PlayerView: View {
         .frame(height: reader.isUsable ? SeekLabel.height : SeekPreview.height)
     }
 
+    private var videosButton: some View {
+        Button { act { toggle(.videos) } } label: { Image(systemName: "rectangle.stack") }
+            .buttonStyle(GlassCircleStyle())
+            .accessibilityLabel("이 폴더의 다른 영상")
+    }
+
     private var tagsButton: some View {
-        Button { act { withAnimation(.snappy) { showTags.toggle() } } } label: {
+        Button { act { toggle(.tags) } } label: {
             HStack(spacing: 6) {
                 Image(systemName: "bookmark.fill").foregroundStyle(TagStyle.accent)
                 Text("\(tags.count)").monospacedDigit()

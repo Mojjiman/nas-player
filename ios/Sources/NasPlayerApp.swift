@@ -57,9 +57,12 @@ struct RootView: View {
         .tabBarMinimizeBehavior(.onScrollDown)
         // Pictures of tags whose file could not be read are not orphans.
         .task { if tags.error == nil { tagPictures.removeOrphans(keeping: tags.library) } }
-        .fullScreenCover(item: $playing) { PlayerView(item: $0) }
+        .fullScreenCover(item: $playing) { PlayerScreen(first: $0) }
         // The network belongs to the video while one plays.
-        .onChange(of: playing == nil) { _, isIdle in thumbnails.isPaused = !isIdle }
+        .onChange(of: playing == nil) { _, isIdle in
+            thumbnails.leavesLengths = !isIdle
+            thumbnails.isPaused = !isIdle
+        }
     }
 
     private func play(_ item: PlayItem) { playing = item }

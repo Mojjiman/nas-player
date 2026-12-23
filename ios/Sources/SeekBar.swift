@@ -7,13 +7,16 @@ struct SeekBar: View {
     let marks: [TimeTag]
     let isScrubbing: Bool
     let scrub: (Double) -> Void
-    /// False when the system took the finger away: then nothing should jump.
+    /// The finger went up into the area where letting go changes nothing, or came back from it.
+    let cancelling: (Bool) -> Void
+    /// False when the finger was pulled up, or when the system took it away: then nothing should jump.
     let ended: (_ isCompleted: Bool) -> Void
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
     /// Between the finger and the position when the drag began. nil without a drag.
     @State private var grip: CGFloat?
     @GestureState private var isTouched = false
     @State private var fine = FineScrub()
+    @State private var pull = CancelPull()
     @State private var restTask: Task<Void, Never>?
     /// Where the finger was when it last moved noticeably.
     @State private var restX: Double?
@@ -78,6 +81,14 @@ struct SeekBar: View {
                 guard width > 0 else { return }
                 let offset = grip ?? Self.grip(at: finger.startLocation.x - width * share)
                 grip = offset
+                let wasCancelling = pull.isActive
+                pull.move(up: -finger.translation.height)
+                if pull.isActive != wasCancelling { cancelling(pull.isActive) }
+                guard !pull.isActive else {
+                    restTask?.cancel()
+                    restX = nil
+                    return
+                }
                 let x = finger.location.x
                 let coarse = min(1, max(0, (x - offset) / width)) * lengthMs
                 let next = fine.ms(atX: x, coarseMs: coarse, lengthMs: lengthMs)
@@ -85,9 +96,10 @@ struct SeekBar: View {
                 waitForRest(atX: x, ms: next, width: width)
             }
             .onEnded { _ in
+                let isCompleted = !pull.isActive
                 forgetRest()
                 grip = nil
-                ended(true)
+                ended(isCompleted)
             }
     }
 
@@ -109,6 +121,7 @@ struct SeekBar: View {
         restTask?.cancel()
         restX = nil
         fine.end()
+        pull = CancelPull()
     }
 
     /// Near the position the finger holds on to it; elsewhere the position comes to the finger.

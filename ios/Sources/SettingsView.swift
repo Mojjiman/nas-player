@@ -21,13 +21,19 @@ struct SettingsView: View {
                 Picker("건너뛰기 간격", selection: $playback.skipSeconds) {
                     ForEach(AppConfig.skipSecondsChoices, id: \.self) { Text("\($0)초").tag($0) }
                 }
+                Picker("꾹 누르는 동안 속도", selection: $playback.holdRate) {
+                    ForEach(AppConfig.holdRateChoices, id: \.self) { Text(PlaybackSettings.rateText($0)).tag($0) }
+                }
                 Toggle("보던 곳부터 이어보기", isOn: $playback.resumes)
                 Toggle("재생할 때 가로로 돌리기", isOn: $playback.turnsToLandscape)
                 Toggle("화면 가득 채워서 시작", isOn: $playback.fillsScreen)
             } header: {
                 Text("재생")
             } footer: {
-                Text("재생 화면의 메뉴에서 바꾼 속도와 화면은 그 영상에만 적용됩니다.")
+                Text("""
+                    화면 왼쪽이나 오른쪽을 연달아 누르면 건너뛰기 간격만큼 움직입니다.
+                    재생 화면의 메뉴에서 바꾼 속도와 화면은 그 영상에만 적용됩니다.
+                    """)
             }
             Section("저장한 것") {
                 Button("시청 기록 지우기", role: .destructive) { confirmsHistory = true }

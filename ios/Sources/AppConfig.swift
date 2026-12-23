@@ -73,6 +73,15 @@ enum AppConfig {
     /// SF Symbols has a numbered arrow for each of these.
     static let skipSecondsChoices = [5, 10, 15, 30, 60]
     static let rateChoices = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
+    /// Playing speed while a finger rests on the picture.
+    static let defaultHoldRate = 2.0
+    static let holdRateChoices = [1.5, 2, 2.5, 3, 4]
+    /// Longer than a slow swipe needs to get going.
+    static let holdPressTime: TimeInterval = 0.45
+    /// Tapping twice within this share of the width from the left or right edge skips; between them it zooms.
+    static let tapSideShare = 0.35
+    /// Each further tap within this time skips once more.
+    static let tapSeriesGap: TimeInterval = 0.8
     /// Swiping on the picture: up to the slow speed (points per second) one screen width is `swipeSlowMs`,
     /// from the fast speed on it is this share of the video, but at least `swipeFastLeastMs`.
     static let swipeSlowSpeed = 100.0
@@ -102,6 +111,9 @@ enum AppConfig {
     /// A drag that starts this close to the position moves it from where it is.
     static let seekBarGrip: CGFloat = 30
     static let seekBarStepMs = 30_000.0
+    /// Pulling the finger this far up from the bar gives up the jump; coming back this near takes it up again.
+    static let cancelReach = 80.0
+    static let cancelReturn = 60.0
 
     /// After resting on the seek bar this long, a finger moves the position in small steps, as long as it
     /// stays this near (in points). Ten points are about one key frame.

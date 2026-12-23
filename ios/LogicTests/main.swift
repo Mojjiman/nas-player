@@ -380,6 +380,22 @@ check(fine.ms(atX: 101, coarseMs: 1_030_000, lengthMs: 9_000_000) == 1_030_000, 
 fine.rest(atX: 0, ms: 500)
 check(fine.ms(atX: -60, coarseMs: 0, lengthMs: 9_000_000) == 0, "시작 앞으로는 가지 않는다")
 
+var pull = CancelPull()
+pull.move(up: AppConfig.cancelReach - 1)
+check(!pull.isActive, "조금 올린 것은 취소가 아니다")
+pull.move(up: AppConfig.cancelReach + 1)
+check(pull.isActive, "많이 올리면 취소")
+pull.move(up: AppConfig.cancelReturn + 1)
+check(pull.isActive, "경계에서 깜빡이지 않는다")
+pull.move(up: AppConfig.cancelReturn - 1)
+check(!pull.isActive, "내려오면 다시 이동")
+
+check(SkipSeries.isForward(x: 10, width: 800) == false && SkipSeries.isForward(x: 790, width: 800) == true, "양옆")
+check(SkipSeries.isForward(x: 400, width: 800) == nil && SkipSeries.isForward(x: 0, width: 0) == nil, "가운데")
+var skips = SkipSeries(isForward: true)
+for _ in 1...3 { skips.add(10) }
+check(skips.seconds == 30, "연타는 더해진다")
+
 let place = SMBPlace(URL(string: "smb://nas.example/video/Folder%20A/clip%231.ts")!)
 check(place?.server == "nas.example" && place?.share == "video" && place?.path == "Folder A/clip#1.ts", "SMB 주소")
 check(SMBPlace(URL(string: "smb://nas.example:1445/video/a.ts")!)?.server == "nas.example:1445", "포트")

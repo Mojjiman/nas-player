@@ -11,6 +11,8 @@ final class ThumbnailStore: ObservableObject {
     /// Grows when pictures should be looked for again; rows on the screen then ask once more.
     @Published private(set) var round = 0
     var isPaused = false { didSet { giveTurn() } }
+    /// Measuring opens a whole video for a number; that can wait while another one plays.
+    var leavesLengths = false { didSet { giveTurn() } }
 
     private let folder = URL.cachesDirectory.appendingPathComponent(AppConfig.thumbnailFolderName)
     private var folderPicksURL: URL { folder.appendingPathComponent(AppConfig.folderPicksFileName) }
@@ -339,7 +341,7 @@ final class ThumbnailStore: ObservableObject {
             turn.resume(returning: true)
         }
         guard quickTasks == 0, !isOpeningVideo else { return }
-        if let turn = takeNext(.frame) ?? (missingPictures == 0 ? takeNext(.length) : nil) {
+        if let turn = takeNext(.frame) ?? (missingPictures == 0 && !leavesLengths ? takeNext(.length) : nil) {
             isOpeningVideo = true
             turn.resume(returning: true)
         }

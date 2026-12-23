@@ -103,3 +103,30 @@ struct FineScrub {
         return min(max(0, anchor.ms + (x - anchor.x) * AppConfig.fineMsPerPoint), lengthMs)
     }
 }
+
+/// Pulling the finger up from the seek bar gives up the jump.
+struct CancelPull {
+    private(set) var isActive = false
+
+    /// `up` is how far above the place it came down the finger is.
+    mutating func move(up: Double) {
+        isActive = up > (isActive ? AppConfig.cancelReturn : AppConfig.cancelReach)
+    }
+}
+
+/// Taps one after the other on one side of the picture. Each one skips a little further.
+struct SkipSeries: Equatable {
+    let isForward: Bool
+    private(set) var seconds = 0
+
+    init(isForward: Bool) { self.isForward = isForward }
+
+    mutating func add(_ step: Int) { seconds += step }
+
+    /// Whether a tap there skips forward or back; nil in the middle.
+    static func isForward(x: Double, width: Double) -> Bool? {
+        guard width > 0 else { return nil }
+        if x < width * AppConfig.tapSideShare { return false }
+        return x > width * (1 - AppConfig.tapSideShare) ? true : nil
+    }
+}

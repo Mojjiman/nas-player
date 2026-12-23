@@ -4,6 +4,7 @@ import SwiftUI
 final class PlaybackSettings: ObservableObject {
     @AppStorage("playbackRate") var rate = 1.0
     @AppStorage("skipSeconds") var skipSeconds = AppConfig.defaultSkipSeconds
+    @AppStorage("holdRate") var holdRate = AppConfig.defaultHoldRate
     @AppStorage("resumePlayback") var resumes = true
     @AppStorage("turnsToLandscape") var turnsToLandscape = true
     @AppStorage("fillScreen") var fillsScreen = false

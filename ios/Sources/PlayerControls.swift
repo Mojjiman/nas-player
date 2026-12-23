@@ -168,6 +168,39 @@ struct SeekLabel: View {
     }
 }
 
+/// Shows during a drag where to pull the finger to give up the jump, and that it is there.
+struct CancelHint: View {
+    let isActive: Bool
+    let fromMs: Int32
+
+    var body: some View {
+        Label(
+            isActive ? "손을 놓으면 취소 · \(Clock.text(fromMs))에서 계속" : "위로 올리면 취소",
+            systemImage: isActive ? "xmark.circle.fill" : "chevron.up")
+            .font(isActive ? .headline.monospacedDigit() : .footnote)
+            .foregroundStyle(.white.opacity(isActive ? 1 : 0.8))
+            .padding(.horizontal, isActive ? 18 : 12)
+            .frame(height: isActive ? 44 : 28)
+            .glassEffect(.regular.tint(isActive ? Color.red.opacity(0.6) : Color.black.opacity(0.35)), in: .capsule)
+            // The rows below must not move under the finger.
+            .frame(height: 44)
+            .frame(maxWidth: .infinity)
+            .animation(.snappy(duration: 0.2), value: isActive)
+            .allowsHitTesting(false)
+    }
+}
+
+extension View {
+    /// Floats over the picture for as long as a finger is doing something.
+    func touchNote() -> some View {
+        padding(.horizontal, 18)
+            .frame(height: 44)
+            .glassEffect(.regular.tint(.black.opacity(0.35)), in: .capsule)
+            .transition(.opacity)
+            .allowsHitTesting(false)
+    }
+}
+
 struct VideoSurface: UIViewRepresentable {
     let view: UIView
     func makeUIView(context: Context) -> UIView { view }

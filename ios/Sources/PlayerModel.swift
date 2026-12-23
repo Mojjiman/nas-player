@@ -108,6 +108,8 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     private var startMs: Int32?
     private var statedLengthMs: Int32 = 0
     private var rateIsApplied = false
+    /// While a finger rests on the picture.
+    private var hurriedRate: Double?
     private var lengthIsUnknowable = false
     private var probeIsDone = false
     private var soughtAt = Date.distantPast
@@ -165,7 +167,6 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         usePlayer(player)
         AppLog.shared.add("재생 시작: \(item.title)")
         open(item, fromMs: startMs)
-        UIApplication.shared.isIdleTimerDisabled = true
         timer = Timer.scheduledTimer(withTimeInterval: AppConfig.statsInterval, repeats: true) { [weak self] _ in
             self?.updateStats()
         }
@@ -257,7 +258,6 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         probe?.cancel()
         retryTask?.cancel()
         AppLog.shared.add("재생 끝: \(summary)")
-        UIApplication.shared.isIdleTimerDisabled = false
         retire(player)
     }
 
@@ -451,6 +451,13 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         player.rate = Float(value)
     }
 
+    /// Plays faster for as long as it is asked to; nil goes back to the chosen speed.
+    func hurry(_ value: Double?) {
+        guard hurriedRate != value else { return }
+        hurriedRate = value
+        player.rate = Float(value ?? rate)
+    }
+
     func setShape(_ value: PictureShape) {
         shape = value
         guard value != .original else {
@@ -602,7 +609,8 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         }
         if !rateIsApplied, player.time.intValue > 0 {
             rateIsApplied = true
-            if rate != 1 { player.rate = Float(rate) }
+            let wanted = hurriedRate ?? rate
+            if wanted != 1 { player.rate = Float(wanted) }
         }
         statedLengthMs = player.media?.length.intValue ?? 0
         findLengthIfMissing()

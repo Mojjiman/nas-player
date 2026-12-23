@@ -7,7 +7,11 @@ struct PictureGestures: UIViewRepresentable {
     enum Drag { case pan, seek }
 
     let tapped: () -> Void
-    let doubleTapped: () -> Void
+    /// True when it began a series: then every quick tap that follows on that side is a `tappedAgain`.
+    let doubleTapped: (_ at: CGPoint, _ width: CGFloat) -> Bool
+    let tappedAgain: () -> Void
+    /// A finger rests on the picture (true) or was lifted again.
+    let held: (Bool) -> Void
     /// Growth since the last call, the middle of the fingers, and how far that middle moved.
     let pinched: (CGFloat, CGPoint, CGSize) -> Void
     let pinchEnded: () -> Void
@@ -26,11 +30,15 @@ struct PictureGestures: UIViewRepresentable {
         doubleTap.numberOfTapsRequired = 2
         let tap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.tap))
         tap.require(toFail: doubleTap)
+        let nextTap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.nextTap))
+        coordinator.seriesTap = nextTap
+        let press = UILongPressGestureRecognizer(target: coordinator, action: #selector(Coordinator.press))
+        press.minimumPressDuration = AppConfig.holdPressTime
         let pinch = UIPinchGestureRecognizer(target: coordinator, action: #selector(Coordinator.pinch))
         let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.pan))
         pan.maximumNumberOfTouches = 1
-        pan.delegate = coordinator
-        for recognizer in [doubleTap, tap, pinch, pan] { view.addGestureRecognizer(recognizer) }
+        for recognizer in [doubleTap, tap, nextTap, pan] { recognizer.delegate = coordinator }
+        for recognizer in [doubleTap, tap, nextTap, press, pinch, pan] { view.addGestureRecognizer(recognizer) }
         return view
     }
 
@@ -45,12 +53,42 @@ struct PictureGestures: UIViewRepresentable {
         /// Movement from before the drag began that UIKit left out.
         private var missed = CGSize.zero
         private var lastMiddle = CGPoint.zero
+        /// Takes the taps of a series without waiting whether another one follows.
+        weak var seriesTap: UITapGestureRecognizer?
+        private var series: (isForward: Bool?, until: TimeInterval)?
 
         init(_ actions: PictureGestures) { self.actions = actions }
 
         @objc func tap() { actions.tapped() }
 
-        @objc func doubleTap() { actions.doubleTapped() }
+        @objc func doubleTap(_ recognizer: UITapGestureRecognizer) {
+            let point = recognizer.location(in: recognizer.view)
+            let width = recognizer.view?.bounds.width ?? 0
+            guard actions.doubleTapped(point, width) else { return }
+            series = (SkipSeries.isForward(x: point.x, width: width), Self.nextTapUntil)
+        }
+
+        @objc func nextTap(_ recognizer: UITapGestureRecognizer) {
+            series?.until = Self.nextTapUntil
+            actions.tappedAgain()
+        }
+
+        private static var nextTapUntil: TimeInterval {
+            ProcessInfo.processInfo.systemUptime + AppConfig.tapSeriesGap
+        }
+
+        private func isInSeries(_ touch: UITouch, _ view: UIView?) -> Bool {
+            guard let series, touch.timestamp < series.until, let view else { return false }
+            return SkipSeries.isForward(x: touch.location(in: view).x, width: view.bounds.width) == series.isForward
+        }
+
+        @objc func press(_ recognizer: UILongPressGestureRecognizer) {
+            switch recognizer.state {
+            case .began: actions.held(true)
+            case .ended, .cancelled, .failed: actions.held(false)
+            default: break
+            }
+        }
 
         @objc func pinch(_ recognizer: UIPinchGestureRecognizer) {
             switch recognizer.state {
@@ -87,6 +125,9 @@ struct PictureGestures: UIViewRepresentable {
             if gestureRecognizer is UIPanGestureRecognizer, gestureRecognizer.numberOfTouches == 0 {
                 touchedAt = touch.timestamp
                 touchedPoint = touch.location(in: gestureRecognizer.view)
+            }
+            if gestureRecognizer is UITapGestureRecognizer {
+                return isInSeries(touch, gestureRecognizer.view) == (gestureRecognizer === seriesTap)
             }
             return true
         }
