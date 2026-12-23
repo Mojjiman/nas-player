@@ -3,8 +3,20 @@ import Foundation
 /// Where a video comes from, without addresses or passwords: those stay in the settings,
 /// so tags survive a new NAS address or API key.
 enum VideoSource: Codable, Hashable {
-    case smb(path: String)
+    /// `server` is missing for the first server, as in everything saved before there could be several.
+    /// Make these with `nas`, so that the same video never has two forms.
+    case smb(path: String, server: String? = nil)
     case stash(id: String)
+
+    static func nas(path: String, serverID: String) -> VideoSource {
+        .smb(path: path, server: serverID == NASServer.firstID ? nil : serverID)
+    }
+
+    /// Empty for Stash.
+    var serverID: String {
+        guard case .smb(_, let server) = self else { return "" }
+        return server ?? NASServer.firstID
+    }
 }
 
 struct TimeTag: Codable, Identifiable, Equatable {

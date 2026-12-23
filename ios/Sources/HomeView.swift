@@ -34,7 +34,7 @@ struct HomeView: View {
     }
 
     @ViewBuilder private var emptyNote: some View {
-        if settings.smbRoot == nil, settings.stashRoot == nil {
+        if settings.hasNoSource {
             ContentUnavailableView {
                 Label("연결된 서버가 없습니다", systemImage: "externaldrive.badge.questionmark")
             } description: {
@@ -75,6 +75,23 @@ struct HomeView: View {
             }
             .buttonStyle(.plain)
             .contextMenu { WatchedVideoMenu(item: item, play: play) }
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                MissingVideo()
+                missingText(video.title, video.source)
+            }
+            .contextMenu {
+                Button("시청 기록에서 지우기", systemImage: "trash", role: .destructive) {
+                    watched.change { $0.remove(video.source) }
+                }
+            }
+        }
+    }
+
+    private func missingText(_ title: String, _ source: VideoSource) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.subheadline.weight(.medium)).lineLimit(2)
+            Text(settings.missingConnection(of: source)).font(.caption).foregroundStyle(.orange)
         }
     }
 
@@ -84,6 +101,12 @@ struct HomeView: View {
             ForEach(tagged) { video in
                 if let item = settings.playItem(source: video.source, title: video.title, lengthMs: video.lengthMs) {
                     taggedRow(video, item)
+                } else {
+                    HStack(spacing: 12) {
+                        MissingVideo().frame(width: 128)
+                        missingText(video.title, video.source)
+                    }
+                    .padding(.horizontal)
                 }
             }
         }

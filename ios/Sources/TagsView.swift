@@ -7,7 +7,7 @@ struct TagsView: View {
     @EnvironmentObject private var store: TagStore
     @State private var search = ""
     @State private var renaming: TimeTag?
-    @State private var missingSource = false
+    @State private var missing: VideoSource?
 
     private var videos: [TaggedVideo] {
         let sorted = store.library.videos.sorted { $0.updatedAt > $1.updatedAt }
@@ -48,15 +48,27 @@ struct TagsView: View {
             }
         }
         .renameTagAlert($renaming)
-        .alert("이 영상의 서버 주소가 설정에 없습니다.", isPresented: $missingSource) {}
+        .alert(
+            missing.map { settings.missingConnection(of: $0) } ?? "",
+            isPresented: Binding(get: { missing != nil }, set: { if !$0 { missing = nil } })
+        ) {} message: {
+            Text("설정 → NAS 폴더 · Stash에서 다시 연결하면 이 태그를 쓸 수 있습니다.")
+        }
     }
 
     private func header(_ video: TaggedVideo) -> some View {
         HStack(spacing: 12) {
             if let item = settings.playItem(source: video.source, title: video.title, lengthMs: video.lengthMs) {
                 VideoThumbnail(item: item, showsLength: false).frame(width: 96)
+            } else {
+                MissingVideo().frame(width: 96)
             }
-            Text(video.title).font(.subheadline.bold()).foregroundStyle(.primary).lineLimit(2)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(video.title).font(.subheadline.bold()).foregroundStyle(.primary).lineLimit(2)
+                if settings.playItem(source: video.source, title: "", lengthMs: 0) == nil {
+                    Text(settings.missingConnection(of: video.source)).font(.caption).foregroundStyle(.orange)
+                }
+            }
         }
         .textCase(nil)
         .padding(.vertical, 4)
@@ -66,7 +78,7 @@ struct TagsView: View {
         Button {
             let item = settings.playItem(
                 source: video.source, title: video.title, lengthMs: video.lengthMs, start: .at(ms: tag.ms))
-            if let item { play(item) } else { missingSource = true }
+            if let item { play(item) } else { missing = video.source }
         } label: {
             HStack {
                 Label(Clock.text(tag.ms), systemImage: "bookmark.fill")

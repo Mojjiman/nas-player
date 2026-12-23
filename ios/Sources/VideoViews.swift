@@ -98,10 +98,11 @@ struct WatchedVideoMenu: View {
             fromStart.start = .beginning
             play(fromStart)
         }
-        if case .smb(let path) = item.source {
+        if case .smb(let path, _) = item.source {
             Button("폴더 그림으로 쓰기", systemImage: "photo") {
-                folderChoices.choose(
-                    .video(path: path, title: item.title), for: (path as NSString).deletingLastPathComponent)
+                let parent = FolderEntry(
+                    url: item.url.deletingLastPathComponent(), name: "", isFolder: true, serverID: item.source.serverID)
+                folderChoices.choose(.video(path: path, title: item.title), for: parent.folderKey)
             }
         }
         if watched.history.video(for: item.source) != nil {
@@ -121,5 +122,16 @@ struct TagLabel: View {
             if !tag.name.isEmpty { Text(tag.name).bold() }
         }
         .font(.footnote)
+    }
+}
+
+/// Takes the place of a video whose server is no longer set up.
+struct MissingVideo: View {
+    var body: some View {
+        Color(.secondarySystemFill)
+            .aspectRatio(16 / 9, contentMode: .fit)
+            .overlay { Image(systemName: "externaldrive.badge.xmark").font(.title2).foregroundStyle(.tertiary) }
+            .clipShape(.rect(cornerRadius: 12))
+            .accessibilityHidden(true)
     }
 }

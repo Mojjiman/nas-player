@@ -1,41 +1,96 @@
 import SwiftUI
 
-/// The servers that are set up.
+/// The user's NAS folders and Stash.
 struct SourcesView: View {
     let play: (PlayItem) -> Void
     @EnvironmentObject private var settings: ServerSettings
+    @EnvironmentObject private var thumbnails: ThumbnailStore
+    @State private var opened: FolderEntry?
+    @State private var choosing: FolderEntry?
+    @State private var isAdding = false
+    @State private var editing: NASFolder?
+    @State private var removing: NASFolder?
+    @State private var width: CGFloat = 0
+
+    /// A page with a single card would only be in the way.
+    private var onlyFolder: FolderEntry? {
+        guard settings.nas.folders.count == 1, settings.stashRoot == nil else { return nil }
+        return settings.entry(settings.nas.folders[0])
+    }
 
     var body: some View {
-        List {
-            if let root = settings.smbRoot {
-                NavigationLink {
-                    FolderView(url: root, title: "NAS 폴더", play: play)
-                } label: {
-                    Label("NAS 폴더", systemImage: "externaldrive.connected.to.line.below")
-                }
-            }
-            if let client = settings.stashClient {
-                NavigationLink {
-                    StashView(client: client, play: play)
-                } label: {
-                    Label("Stash", systemImage: "film.stack")
-                }
+        Group {
+            if let onlyFolder {
+                FolderView(folder: onlyFolder, play: play).id(onlyFolder)
+            } else {
+                cards
             }
         }
+        .toolbar {
+            Button("NAS 폴더 추가", systemImage: "plus") { isAdding = true }
+        }
+        .sheet(isPresented: $isAdding) { NASFolderForm(folder: nil) }
+    }
+
+    private var cards: some View {
+        ScrollView {
+            LazyVGrid(columns: FolderGrid.columns(width: width), alignment: .leading, spacing: FolderGrid.rowSpacing) {
+                ForEach(Array(settings.nas.folders.enumerated()), id: \.element.id) { order, folder in
+                    if let entry = settings.entry(folder) {
+                        FolderCard(
+                            folder: entry, order: order, open: { opened = entry }, choosePicture: { choosing = entry },
+                            edit: { editing = folder }, remove: { removing = folder })
+                    }
+                }
+                if let client = settings.stashClient {
+                    NavigationLink { StashView(client: client, play: play) } label: { stashCard }.buttonStyle(.plain)
+                }
+            }
+            .padding()
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .overlay {
-            if settings.smbRoot == nil, settings.stashRoot == nil {
-                ContentUnavailableView(
-                    "연결된 서버가 없습니다", systemImage: "externaldrive.badge.questionmark",
-                    description: Text("설정에서 NAS나 Stash 주소를 넣으세요."))
+            if settings.hasNoSource {
+                ContentUnavailableView {
+                    Label("연결된 서버가 없습니다", systemImage: "externaldrive.badge.questionmark")
+                } description: {
+                    Text("NAS 폴더를 추가하거나 설정에서 Stash 주소를 넣으세요.")
+                } actions: {
+                    Button("NAS 폴더 추가") { isAdding = true }.buttonStyle(.glassProminent)
+                }
             }
         }
+        .navigationDestination(item: $opened) { FolderView(folder: $0, play: play) }
+        .sheet(item: $choosing) { FolderPictureSheet(folder: $0) }
+        .sheet(item: $editing) { NASFolderForm(folder: $0) }
+        .removeFolderDialog($removing)
+        .refreshable { thumbnails.refresh(settings.nas.folders.compactMap(settings.entry)) }
         .navigationTitle("폴더")
+    }
+
+    private var stashCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Color(.secondarySystemFill)
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .overlay { Image(systemName: "film.stack").font(.largeTitle).foregroundStyle(.tertiary) }
+                .clipShape(.rect(cornerRadius: 12))
+            Label("Stash", systemImage: "film.stack").font(.subheadline.weight(.medium))
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+enum FolderGrid {
+    static let rowSpacing: CGFloat = 18
+
+    static func columns(width: CGFloat) -> [GridItem] {
+        let count = max(AppConfig.folderColumns, Int(width / AppConfig.folderCardWidth))
+        return Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: count)
     }
 }
 
 struct FolderView: View {
-    let url: URL
-    let title: String
+    let folder: FolderEntry
     let play: (PlayItem) -> Void
     @EnvironmentObject private var settings: ServerSettings
     @EnvironmentObject private var thumbnails: ThumbnailStore
@@ -44,6 +99,8 @@ struct FolderView: View {
     @State private var opened: FolderEntry?
     @State private var choosing: FolderEntry?
     @State private var width: CGFloat = 0
+
+    private var options: [String: Any] { settings.smbOptions(serverID: folder.serverID) }
 
     private var entries: [FolderEntry] {
         search.isEmpty ? loader.entries : loader.entries.filter { $0.name.localizedCaseInsensitiveContains(search) }
@@ -61,7 +118,7 @@ struct FolderView: View {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     ForEach(Array(videos.enumerated()), id: \.element.id) { order, video in
                         VideoRow(
-                            item: video.playItem(options: settings.smbOptions), order: folders.count + order, play: play)
+                            item: video.playItem(options: options), order: folders.count + order, play: play)
                     }
                 }
             }
@@ -77,32 +134,33 @@ struct FolderView: View {
                 ContentUnavailableView.search(text: search)
             }
         }
-        .navigationDestination(item: $opened) { FolderView(url: $0.url, title: $0.name, play: play) }
+        .navigationDestination(item: $opened) { FolderView(folder: $0, play: play) }
         .sheet(item: $choosing) { FolderPictureSheet(folder: $0) }
         .onChange(of: loader.state) { _, state in
-            if state == .loaded { thumbnails.wasListed(url, entries: loader.entries) }
+            if state == .loaded { thumbnails.wasListed(folder, entries: loader.entries) }
         }
-        .navigationTitle(title)
+        .navigationTitle(folder.name)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "이 폴더에서 찾기")
         .refreshable {
             thumbnails.refresh(loader.entries)
-            loader.load(url, options: settings.smbOptions)
+            load()
         }
         .onAppear {
-            // The address can change in the settings tab while this folder stays open.
-            if loader.url != url { loader.load(url, options: settings.smbOptions) }
+            // The address or the account can change in the settings tab while this folder stays open.
+            var needsLoading = loader.url != folder.url
+            if case .failed = loader.state { needsLoading = true }
+            if needsLoading { load() }
         }
     }
 
+    private func load() { loader.load(folder.url, serverID: folder.serverID, options: options) }
+
     private func grid(_ folders: [FolderEntry]) -> some View {
-        let count = max(AppConfig.folderColumns, Int(width / AppConfig.folderCardWidth))
-        return LazyVGrid(
-            columns: Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: count),
-            alignment: .leading, spacing: 18
-        ) {
+        LazyVGrid(columns: FolderGrid.columns(width: width), alignment: .leading, spacing: FolderGrid.rowSpacing) {
             ForEach(Array(folders.enumerated()), id: \.element.id) { order, folder in
-                FolderCard(folder: folder, order: order) { opened = folder } choosePicture: { choosing = folder }
+                FolderCard(
+                    folder: folder, order: order, open: { opened = folder }, choosePicture: { choosing = folder })
             }
         }
     }

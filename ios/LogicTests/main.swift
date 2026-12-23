@@ -140,5 +140,41 @@ check(SwipeSeek.isNoticeable(from: 10, to: 30, marks: [20], lengthMs: 100), "태
 check(!SwipeSeek.isNoticeable(from: 10, to: 15, marks: [20], lengthMs: 100), "아무것도 지나지 않을 때")
 check(SwipeSeek.isNoticeable(from: 90, to: 100, marks: [], lengthMs: 100), "끝에 닿을 때")
 
+// NAS folders. The JSON is what 0.2.2 wrote.
+do {
+    let old = #"{"videos":[{"source":{"smb":{"path":"/share/a.ts"}},"title":"a","lengthMs":10,"positionMs":5,"openedAt":0}],"version":1}"#
+    let source = try JSONDecoder().decode(WatchHistory.self, from: Data(old.utf8)).videos[0].source
+    check(source == .nas(path: "/share/a.ts", serverID: NASServer.firstID), "0.2.2의 영상은 첫 서버의 것")
+    check(source != .nas(path: "/share/a.ts", serverID: "other"), "다른 서버의 같은 경로는 다른 영상")
+    let first = String(decoding: try JSONEncoder().encode(VideoSource.nas(path: "/a", serverID: NASServer.firstID)), as: UTF8.self)
+    check(!first.contains("server"), "첫 서버의 영상은 예전 형식 그대로 저장한다: \(first)")
+    let other = VideoSource.nas(path: "/a", serverID: "other")
+    check(try JSONDecoder().decode(VideoSource.self, from: JSONEncoder().encode(other)) == other, "다른 서버의 영상 저장")
+    check(other.serverID == "other" && VideoSource.smb(path: "/a").serverID == NASServer.firstID, "서버 구분")
+    let tag = #"{"smb":{"path":"/share/a.ts"}}"#
+    check(try JSONDecoder().decode(VideoSource.self, from: Data(tag.utf8)) == source, "태그와 기록의 영상이 같다")
+} catch {
+    check(false, "JSON: \(error)")
+}
+check(SMBAddress("\\\\host\\share\\a") == SMBAddress("smb://host/share/a/"), "주소의 여러 모양")
+check(SMBAddress("\u{202A}host/share\u{202C} ")?.path == "/share", "보이지 않는 문자")
+check(SMBAddress("host")?.path == "/" && SMBAddress("  ") == nil, "서버만 있을 때와 비었을 때")
+check(SMBAddress("host/가 나")?.url?.path == "/가 나", "주소를 URL로")
+var setup = NASSetup.migrated(address: "host/share/video", user: "me")
+check(setup.servers == [NASServer(id: NASServer.firstID, host: "host", user: "me")], "예전 주소가 첫 서버가 된다")
+check(setup.folders.map(\.name) == ["video"] && setup.folders[0].path == "/share/video", "예전 주소가 첫 폴더가 된다")
+check(NASSetup.migrated(address: "", user: "").folders.isEmpty, "예전 주소가 없을 때")
+_ = setup.save(nil, name: " 둘째 ", address: SMBAddress("HOST/share/b")!, user: "me")
+check(setup.servers.count == 1 && setup.folders.map(\.name) == ["video", "둘째"], "같은 서버의 폴더")
+let secondID = setup.save(nil, name: "", address: SMBAddress("nas2/x")!, user: "you")
+check(secondID != NASServer.firstID && setup.server(host: "nas2")?.id == secondID, "다른 서버")
+_ = setup.save(setup.folders[0].id, name: "video", address: SMBAddress("newhost/share/video")!, user: "me")
+check(setup.server(NASServer.firstID)?.host == "newhost" && setup.folders.count == 3, "주소가 바뀌어도 같은 서버")
+setup.remove(setup.folders[2].id)
+check(setup.server(secondID)?.isRemoved == true && setup.server(host: "nas2") == nil, "폴더가 없는 서버는 빠진다")
+check(setup.save(nil, name: "", address: SMBAddress("nas2/x")!, user: "you") == secondID, "다시 추가하면 같은 서버")
+_ = setup.save(nil, name: "", address: SMBAddress("nas2/x")!, user: "you")
+check(setup.folders.count == 3 && setup.server(host: "nas2") != nil, "같은 폴더는 한 번만")
+
 if failures > 0 { exit(1) }
 print("모두 맞음")

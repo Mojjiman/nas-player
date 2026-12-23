@@ -1,9 +1,15 @@
 import Foundation
 import Security
 
-enum SecretKey: String {
-    case smbPassword
-    case stashAPIKey
+struct SecretKey {
+    let account: String
+
+    static let stashAPIKey = SecretKey(account: "stashAPIKey")
+
+    /// The first server keeps the name its password was saved under before there could be several.
+    static func smbPassword(serverID: String) -> SecretKey {
+        SecretKey(account: serverID == NASServer.firstID ? "smbPassword" : "smbPassword." + serverID)
+    }
 }
 
 struct KeychainError: LocalizedError {
@@ -20,7 +26,7 @@ enum KeychainStore {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: AppConfig.keychainService,
-            kSecAttrAccount as String: key.rawValue,
+            kSecAttrAccount as String: key.account,
             kSecAttrSynchronizable as String: false,
         ]
     }

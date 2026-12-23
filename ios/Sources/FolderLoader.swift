@@ -5,10 +5,14 @@ struct FolderEntry: Identifiable, Hashable {
     let url: URL
     let name: String
     let isFolder: Bool
+    let serverID: String
     var id: URL { url }
 
+    /// Names the folder in saved pictures. The first server's folders go by their path alone, as before.
+    var folderKey: String { serverID == NASServer.firstID ? url.path : serverID + url.path }
+
     func playItem(options: [String: Any]) -> PlayItem {
-        PlayItem(title: name, url: url, options: options, source: .smb(path: url.path))
+        PlayItem(title: name, url: url, options: options, source: .nas(path: url.path, serverID: serverID))
     }
 }
 
@@ -24,11 +28,15 @@ final class FolderLoader: NSObject, ObservableObject, VLCMediaDelegate {
     @Published private(set) var entries: [FolderEntry] = []
     @Published private(set) var state: LoadState = .idle
     private(set) var url: URL?
+    private var serverID = ""
     private var media: VLCMedia?
     private var finished: (() -> Void)?
 
     /// `finished` is called once, whether or not the folder could be read.
-    func load(_ url: URL, options: [String: Any], finished: (() -> Void)? = nil) {
+    func load(
+        _ url: URL, serverID: String, options: [String: Any], finished: (() -> Void)? = nil
+    ) {
+        self.serverID = serverID
         self.finished = finished
         state = .loading
         self.url = url
@@ -61,7 +69,7 @@ final class FolderLoader: NSObject, ObservableObject, VLCMediaDelegate {
                 guard let child = list.media(at: UInt(index)), let url = child.url else { continue }
                 guard !AppConfig.hiddenFileExtensions.contains(url.pathExtension.lowercased()) else { continue }
                 let name = child.metaData.title ?? url.lastPathComponent
-                found.append(FolderEntry(url: url, name: name, isFolder: child.mediaType == .directory))
+                found.append(FolderEntry(url: url, name: name, isFolder: child.mediaType == .directory, serverID: serverID))
             }
         }
         entries = found.sorted {

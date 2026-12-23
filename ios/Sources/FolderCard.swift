@@ -7,21 +7,22 @@ struct FolderCard: View {
     let order: Int
     let open: () -> Void
     let choosePicture: () -> Void
+    /// Only for folders that are in the user's own list.
+    var edit: (() -> Void)?
+    var remove: (() -> Void)?
     @EnvironmentObject private var settings: ServerSettings
     @EnvironmentObject private var thumbnails: ThumbnailStore
     @EnvironmentObject private var folderChoices: FolderChoiceStore
     @State private var picture: UIImage?
 
     private struct Request: Equatable {
-        let path: String
+        let folder: String
         let choice: FolderChoice?
         let round: Int
     }
 
-    private var path: String { folder.url.path }
-
     var body: some View {
-        let choice = folderChoices.choice(for: path)
+        let choice = folderChoices.choice(for: folder.folderKey)
         Button(action: open) {
             VStack(alignment: .leading, spacing: 6) {
                 Color(.secondarySystemFill)
@@ -46,10 +47,16 @@ struct FolderCard: View {
         .contextMenu {
             Button("폴더 그림 고르기", systemImage: "photo", action: choosePicture)
             if choice != nil {
-                Button("자동으로 고르기", systemImage: "wand.and.stars") { folderChoices.choose(nil, for: path) }
+                Button("자동으로 고르기", systemImage: "wand.and.stars") { folderChoices.choose(nil, for: folder.folderKey) }
+            }
+            if let edit, let remove {
+                Button("편집", systemImage: "pencil", action: edit)
+                Button("목록에서 빼기", systemImage: "trash", role: .destructive, action: remove)
+            } else if !settings.nas.contains(path: folder.url.path, serverID: folder.serverID) {
+                Button("폴더 목록에 추가", systemImage: "plus.rectangle.on.folder") { settings.pin(folder) }
             }
         }
-        .task(id: Request(path: path, choice: choice, round: thumbnails.round)) { await load(choice) }
+        .task(id: Request(folder: folder.folderKey, choice: choice, round: thumbnails.round)) { await load(choice) }
     }
 
     private func load(_ choice: FolderChoice?) async {
@@ -58,7 +65,7 @@ struct FolderCard: View {
         case .photo(let file):
             chosen = await folderChoices.photo(file)
         case .video(let path, let title):
-            let item = settings.playItem(source: .smb(path: path), title: title, lengthMs: 0)
+            let item = settings.playItem(source: .nas(path: path, serverID: folder.serverID), title: title, lengthMs: 0)
             if let item { chosen = await thumbnails.picture(for: item, order: order) } else { chosen = nil }
         case nil:
             chosen = nil
@@ -85,7 +92,8 @@ struct FolderPictureSheet: View {
     @State private var photo: PhotosPickerItem?
     @State private var photoFailed = false
 
-    private var path: String { folder.url.path }
+    private var key: String { folder.folderKey }
+    private var options: [String: Any] { settings.smbOptions(serverID: folder.serverID) }
     private var videos: [FolderEntry] { NewestFirst.sorted(loader.entries.filter { !$0.isFolder }, name: \.name) }
 
     var body: some View {
@@ -97,7 +105,7 @@ struct FolderPictureSheet: View {
                             Label("사진에서 고르기", systemImage: "photo.on.rectangle").frame(maxWidth: .infinity)
                         }
                         Button {
-                            folderChoices.choose(nil, for: path)
+                            folderChoices.choose(nil, for: key)
                             dismiss()
                         } label: {
                             Label("자동으로 고르기", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
@@ -123,7 +131,7 @@ struct FolderPictureSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("닫기") { dismiss() } }
             }
         }
-        .onAppear { loader.load(folder.url, options: settings.smbOptions) }
+        .onAppear { loader.load(folder.url, serverID: folder.serverID, options: options) }
         .onChange(of: photo) { _, new in
             guard let new else { return }
             Task { await use(new) }
@@ -135,11 +143,11 @@ struct FolderPictureSheet: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: AppConfig.folderSheetCardWidth), spacing: 12)], spacing: 16) {
             ForEach(Array(videos.enumerated()), id: \.element.id) { order, video in
                 Button {
-                    folderChoices.choose(.video(path: video.url.path, title: video.name), for: path)
+                    folderChoices.choose(.video(path: video.url.path, title: video.name), for: key)
                     dismiss()
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
-                        VideoThumbnail(item: video.playItem(options: settings.smbOptions), order: order)
+                        VideoThumbnail(item: video.playItem(options: options), order: order)
                         Text(video.name).font(.caption).lineLimit(2).multilineTextAlignment(.leading)
                     }
                     .contentShape(Rectangle())
@@ -152,7 +160,7 @@ struct FolderPictureSheet: View {
     private func use(_ item: PhotosPickerItem) async {
         do {
             if let data = try await item.loadTransferable(type: Data.self),
-               await folderChoices.choosePhoto(data, for: path) {
+               await folderChoices.choosePhoto(data, for: key) {
                 dismiss()
                 return
             }

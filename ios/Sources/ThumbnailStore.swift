@@ -100,11 +100,14 @@ final class ThumbnailStore: ObservableObject {
 
     /// Pictures beside a video can appear later or be replaced by hand.
     func refresh(_ entries: [FolderEntry]) {
-        let folders = entries.filter(\.isFolder).map(\.url.path)
-        folders.forEach { listed[$0] = nil }
-        staleFolders.formUnion(folders)
-        let videos = entries.filter { !$0.isFolder }.map(\.url.path) + folders.compactMap { folderPicks[$0]?.videoPath }
-        let keys = videos.map { Self.key(.smb(path: $0)) }
+        let folders = entries.filter(\.isFolder)
+        for folder in folders { listed[folder.folderKey] = nil }
+        staleFolders.formUnion(folders.map(\.folderKey))
+        let videos = entries.filter { !$0.isFolder }.map { VideoSource.nas(path: $0.url.path, serverID: $0.serverID) }
+        let picked = folders.compactMap { folder in
+            folderPicks[folder.folderKey]?.videoPath.map { VideoSource.nas(path: $0, serverID: folder.serverID) }
+        }
+        let keys = (videos + picked).map { Self.key($0) }
         stale.formUnion(keys)
         failed.subtract(keys)
         round += 1
@@ -129,7 +132,8 @@ final class ThumbnailStore: ObservableObject {
     private static func key(_ source: VideoSource) -> String {
         let text: String
         switch source {
-        case .smb(let path): text = "smb:" + path
+        case .smb(let path, nil): text = "smb:" + path
+        case .smb(let path, let server?): text = "smb:" + server + ":" + path
         case .stash(let id): text = "stash:" + id
         }
         return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -180,30 +184,33 @@ final class ThumbnailStore: ObservableObject {
     // MARK: Folders
 
     /// The next time its card is shown, the folder's picture is chosen anew from these.
-    func wasListed(_ url: URL, entries: [FolderEntry]) {
-        listed[url.path] = entries
-        staleFolders.insert(url.path)
+    func wasListed(_ folder: FolderEntry, entries: [FolderEntry]) {
+        listed[folder.folderKey] = entries
+        staleFolders.insert(folder.folderKey)
     }
 
     /// Shows the remembered picture at once and a better one later. nil means a folder without videos.
     func folderPicture(
         for folder: FolderEntry, settings: ServerSettings, order: Int, show: (UIImage?) -> Void
     ) async {
-        let path = folder.url.path
+        let key = folder.folderKey
+        let options = settings.smbOptions(serverID: folder.serverID)
         func item(_ pick: FolderPick) -> PlayItem? {
-            pick.videoPath.flatMap { settings.playItem(source: .smb(path: $0), title: pick.title, lengthMs: 0) }
+            pick.videoPath.flatMap {
+                settings.playItem(source: .nas(path: $0, serverID: folder.serverID), title: pick.title, lengthMs: 0)
+            }
         }
-        if let known = folderPicks[path] {
-            guard staleFolders.contains(path) else {
+        if let known = folderPicks[key] {
+            guard staleFolders.contains(key) else {
                 if let video = item(known) { show(await picture(for: video, order: order)) }
                 return
             }
             if let video = item(known), let picture = await stored(Self.key(video.source)) { show(picture) }
         }
-        guard let pick = await self.pick(folder, options: settings.smbOptions, order), !Task.isCancelled else { return }
-        folderPicks[path] = pick
-        listed[path] = nil
-        staleFolders.remove(path)
+        guard let pick = await self.pick(folder, options: options, order), !Task.isCancelled else { return }
+        folderPicks[key] = pick
+        listed[key] = nil
+        staleFolders.remove(key)
         save(folderPicks, to: folderPicksURL)
         guard let video = item(pick) else { return show(nil) }
         if let picture = await self.picture(for: video, order: order) { show(picture) }
@@ -211,14 +218,14 @@ final class ThumbnailStore: ObservableObject {
 
     /// nil when the folder could not be read or its card has gone.
     private func pick(_ folder: FolderEntry, options: [String: Any], _ order: Int) async -> FolderPick? {
-        var found = listed[folder.url.path]
-        if found == nil { found = await list(folder.url, options, order) }
+        var found = listed[folder.folderKey]
+        if found == nil { found = await list(folder, options, order) }
         guard let entries = found else { return nil }
         var videos = entries.filter { !$0.isFolder }
         if videos.isEmpty {
             let inside = NewestFirst.sorted(entries.filter(\.isFolder), name: \.name)
             for next in inside.prefix(AppConfig.folderDepthTries) {
-                guard let deeper = await list(next.url, options, order) else { return nil }
+                guard let deeper = await list(next, options, order) else { return nil }
                 videos = deeper.filter { !$0.isFolder }
                 if !videos.isEmpty { break }
             }
@@ -236,13 +243,13 @@ final class ThumbnailStore: ObservableObject {
         return FolderPick(videoPath: newest.url.path, title: newest.name)
     }
 
-    private func list(_ url: URL, _ options: [String: Any], _ order: Int) async -> [FolderEntry]? {
+    private func list(_ folder: FolderEntry, _ options: [String: Any], _ order: Int) async -> [FolderEntry]? {
         guard await waitForTurn(.quick, order) else { return nil }
         defer { endTurn(.quick) }
         guard !Task.isCancelled else { return nil }
         let loader = FolderLoader()
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            loader.load(url, options: options) { done.resume() }
+            loader.load(folder.url, serverID: folder.serverID, options: options) { done.resume() }
         }
         return loader.state == .loaded ? loader.entries : nil
     }
