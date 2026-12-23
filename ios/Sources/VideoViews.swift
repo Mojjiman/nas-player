@@ -8,6 +8,11 @@ struct VideoThumbnail: View {
     @EnvironmentObject private var watched: HistoryStore
     @State private var picture: UIImage?
 
+    private struct Request: Equatable {
+        let source: VideoSource
+        let round: Int
+    }
+
     private var lengthMs: Int32 {
         item.knownLengthMs > 0 ? item.knownLengthMs : thumbnails.lengthMs(for: item.source)
     }
@@ -46,8 +51,10 @@ struct VideoThumbnail: View {
             }
             .clipShape(.rect(cornerRadius: 12))
             .accessibilityHidden(true)
-            .task(id: item.source) {
-                picture = await thumbnails.picture(for: item)
+            .task(id: Request(source: item.source, round: thumbnails.round)) {
+                let next = await thumbnails.picture(for: item)
+                guard !Task.isCancelled else { return }
+                picture = next ?? picture
                 await thumbnails.measureLength(of: item)
             }
     }

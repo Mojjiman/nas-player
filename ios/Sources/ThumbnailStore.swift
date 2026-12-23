@@ -8,6 +8,8 @@ import UIKit
 @MainActor
 final class ThumbnailStore: ObservableObject {
     @Published private var lengths: [String: Int32] = [:]
+    /// Grows when pictures should be looked for again; rows on the screen then ask once more.
+    @Published private(set) var round = 0
     var isPaused = false { didSet { giveTurn() } }
 
     private let folder = URL.cachesDirectory.appendingPathComponent(AppConfig.thumbnailFolderName)
@@ -16,6 +18,8 @@ final class ThumbnailStore: ObservableObject {
     /// Not tried again until the app restarts.
     private var failed: Set<String> = []
     private var unmeasurable: Set<String> = []
+    /// Have a picture, but a better one may lie beside the video by now.
+    private var stale: Set<String> = []
     private var waiting: [Waiter] = []
     /// Rows still without their picture, whether or not they are in the queue at this moment.
     private var missingPictures = 0
@@ -49,7 +53,7 @@ final class ThumbnailStore: ObservableObject {
     /// nil when there is no picture, or when the row that asked has gone.
     func picture(for item: PlayItem) async -> UIImage? {
         let key = Self.key(item.source)
-        if let picture = await stored(key) { return picture }
+        if !stale.contains(key), let picture = await stored(key) { return picture }
         guard !failed.contains(key) else { return nil }
         if case .stash = item.source { return await download(item, key) }
         missingPictures += 1
@@ -59,6 +63,7 @@ final class ThumbnailStore: ObservableObject {
         }
         if let picture = await inTurn(.copy, key, { await self.copy(item, key) }) { return picture }
         guard !Task.isCancelled else { return nil }
+        stale.remove(key)
         return await inTurn(.frame, key) { await self.grab(item, key) }
     }
 
@@ -76,10 +81,19 @@ final class ThumbnailStore: ObservableObject {
         if let map { setLength(map.lengthMs, key) } else { unmeasurable.insert(key) }
     }
 
+    /// Pictures beside a video can appear later or be replaced by hand.
+    func refresh(_ sources: [VideoSource]) {
+        let keys = sources.map(Self.key)
+        stale.formUnion(keys)
+        failed.subtract(keys)
+        round += 1
+    }
+
     func removeAll() {
         memory.removeAllObjects()
         failed = []
         unmeasurable = []
+        stale = []
         lengths = [:]
         guard FileManager.default.fileExists(atPath: folder.path) else { return }
         do {
@@ -143,7 +157,7 @@ final class ThumbnailStore: ObservableObject {
         defer { endTurn(work) }
         guard !Task.isCancelled, !failed.contains(key) else { return nil }
         // Another row may have asked for the same video in the meantime.
-        if let picture = await stored(key) { return picture }
+        if !stale.contains(key), let picture = await stored(key) { return picture }
         return await make()
     }
 
@@ -191,20 +205,32 @@ final class ThumbnailStore: ObservableObject {
 
     // MARK: Sources
 
-    /// nil when there is no picture beside the video.
+    /// nil when there is no usable picture beside the video.
     private func copy(_ item: PlayItem, _ key: String) async -> UIImage? {
-        guard let url = item.pictureURL else { return nil }
         let startedAt = Date()
+        var kind = "세로 그림"
+        var full = await sidePicture(of: item, suffix: AppConfig.posterSuffix).flatMap(Self.posterScene)
+        if full == nil {
+            kind = "가로 그림"
+            full = await sidePicture(of: item, suffix: AppConfig.fanartSuffix)
+        }
+        guard let full, let picture = await Self.shrunk(full) else { return nil }
+        store(picture, key)
+        stale.remove(key)
+        AppLog.shared.add("썸네일(\(kind)) \(Self.seconds(since: startedAt)): \(item.title)")
+        return picture
+    }
+
+    private func sidePicture(of item: PlayItem, suffix: String) async -> UIImage? {
+        guard let url = PlayItem.pictureURL(beside: item.url, suffix: suffix) else { return nil }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
         let isDone: Bool = await withCheckedContinuation { done in
             copier = FileCopier(url, options: item.options, to: file) { done.resume(returning: $0) }
         }
         copier = nil
+        if !isDone { AppLog.shared.add("영상 옆 그림을 제때 받지 못했습니다: \(item.title)") }
         // VLC ends the same way for a missing picture; it just leaves no file.
-        guard FileManager.default.fileExists(atPath: file.path) else {
-            if !isDone { AppLog.shared.add("영상 옆 그림을 제때 받지 못했습니다: \(item.title)") }
-            return nil
-        }
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
         defer {
             do {
                 try FileManager.default.removeItem(at: file)
@@ -212,13 +238,21 @@ final class ThumbnailStore: ObservableObject {
                 AppLog.shared.add("임시 그림을 지우지 못했습니다: \(error.localizedDescription)")
             }
         }
-        guard isDone, let full = UIImage(contentsOfFile: file.path), let picture = await Self.shrunk(full) else {
-            AppLog.shared.add("영상 옆 그림을 쓰지 못했습니다: \(item.title)")
-            return nil
+        guard isDone else { return nil }
+        do {
+            if let picture = UIImage(data: try Data(contentsOf: file)) { return picture }
+            AppLog.shared.add("영상 옆 그림을 풀지 못했습니다: \(item.title)")
+        } catch {
+            AppLog.shared.add("영상 옆 그림을 읽지 못했습니다: \(error.localizedDescription)")
         }
-        store(picture, key)
-        AppLog.shared.add("썸네일(옆 그림) \(Self.seconds(since: startedAt)): \(item.title)")
-        return picture
+        return nil
+    }
+
+    /// nil for a poster of another make, where the scenes could be anywhere.
+    private static func posterScene(_ poster: UIImage) -> UIImage? {
+        guard let pixels = poster.cgImage,
+              CGSize(width: pixels.width, height: pixels.height) == AppConfig.posterSize else { return nil }
+        return pixels.cropping(to: AppConfig.posterScene).map { UIImage(cgImage: $0) }
     }
 
     private func grab(_ item: PlayItem, _ key: String) async -> UIImage? {
@@ -250,7 +284,7 @@ final class ThumbnailStore: ObservableObject {
     }
 
     private func download(_ item: PlayItem, _ key: String) async -> UIImage? {
-        guard let url = item.pictureURL else { return nil }
+        guard let url = item.coverURL else { return nil }
         do {
             let request = URLRequest(url: url, timeoutInterval: AppConfig.stashTimeout)
             let (data, response) = try await URLSession.shared.data(for: request)

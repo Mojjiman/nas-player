@@ -38,6 +38,7 @@ struct FolderView: View {
     let title: String
     let play: (PlayItem) -> Void
     @EnvironmentObject private var settings: ServerSettings
+    @EnvironmentObject private var thumbnails: ThumbnailStore
     @StateObject private var loader = FolderLoader()
     @State private var search = ""
 
@@ -78,7 +79,10 @@ struct FolderView: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "이 폴더에서 찾기")
-        .refreshable { loader.load(url, options: settings.smbOptions) }
+        .refreshable {
+            thumbnails.refresh(loader.entries.filter { !$0.isFolder }.map { .smb(path: $0.url.path) })
+            loader.load(url, options: settings.smbOptions)
+        }
         .onAppear {
             // The address can change in the settings tab while this folder stays open.
             if loader.url != url { loader.load(url, options: settings.smbOptions) }

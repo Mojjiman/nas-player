@@ -61,11 +61,15 @@ do {
 let map = TimeMap(lengthMs: 100_000)
 check(abs(map.position(forMs: 25_000) - 0.25) < 0.0001, "시간을 위치로")
 
-func picture(_ video: String) -> String? { URL(string: video).flatMap(PlayItem.pictureURL(beside:))?.absoluteString }
+func picture(_ video: String) -> String? {
+    URL(string: video).flatMap { PlayItem.pictureURL(beside: $0, suffix: AppConfig.fanartSuffix) }?.absoluteString
+}
 check(picture("smb://host/a/b.ts") == "smb://host/a/b-fanart.jpg", "영상 옆 그림")
 check(picture("smb://host/a.b/c%20%231.2.mkv") == "smb://host/a.b/c%20%231.2-fanart.jpg", "이름의 특수 문자는 그대로")
 check(picture("smb://host/%EA%B0%80/%E1%84%80%E1%85%A1.ts") == "smb://host/%EA%B0%80/%E1%84%80%E1%85%A1-fanart.jpg", "한글 이름은 그대로")
 check(picture("smb://host/a.b/c") == nil, "확장자가 없을 때")
+
+check(CGRect(origin: .zero, size: AppConfig.posterSize).contains(AppConfig.posterScene), "자를 자리는 그림 안")
 
 if failures > 0 { exit(1) }
 print("모두 맞음")

@@ -56,8 +56,13 @@ enum AppConfig {
     static let finishedShare = 0.97
     static let homeRowLimit = 12
 
-    /// The wide picture beside a recording: "X.ts" has "X-fanart.jpg".
-    static let pictureSuffix = "-fanart.jpg"
+    /// The poster beside a recording ("X.ts" has "X.jpg") is three scenes on top of each other. The middle
+    /// one fills a 16:9 card; the cut stays a little inside it, because JPEG bleeds the colour of the gaps.
+    static let posterSuffix = ".jpg"
+    static let posterSize = CGSize(width: 1000, height: 1500)
+    static let posterScene = CGRect(x: 59, y: 504, width: 882, height: 492)
+    /// The second choice: these often have a blurred strip on one side.
+    static let fanartSuffix = "-fanart.jpg"
     static let pictureCopyTimeout: TimeInterval = 5
     static let thumbnailFolderName = "thumbnails"
     static let thumbnailLengthsFileName = "lengths.json"
