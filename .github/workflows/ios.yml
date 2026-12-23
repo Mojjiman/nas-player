@@ -56,9 +56,11 @@ jobs:
           mkdir -p dist/Payload
           cp -R ios/build/Build/Products/Release-iphoneos/NasPlayer.app dist/Payload/
           fw=dist/Payload/NasPlayer.app/Frameworks/MobileVLCKit.framework
-          file "$fw/MobileVLCKit"
-          lipo -info "$fw/MobileVLCKit"
-          file "$fw/MobileVLCKit" | grep -q 'dynamically linked shared library'
+          # 배포 파일에는 iOS 17에서 안 쓰는 armv7·armv7s도 들어 있다. 빼면 용량이 크게 준다.
+          lipo "$fw/MobileVLCKit" -thin arm64 -output "$fw/MobileVLCKit.arm64"
+          mv "$fw/MobileVLCKit.arm64" "$fw/MobileVLCKit"
+          chmod 755 "$fw/MobileVLCKit"
+          file "$fw/MobileVLCKit" | tee /dev/stderr | grep -q 'dynamically linked shared library arm64'
           du -sh dist/Payload/NasPlayer.app
           cd dist && zip -qry NasPlayer-unsigned.ipa Payload
           ls -la NasPlayer-unsigned.ipa
