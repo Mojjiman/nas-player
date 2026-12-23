@@ -45,10 +45,16 @@ final class ServerSettings: ObservableObject {
         }
     }
 
+    /// Pasted addresses can carry invisible direction marks (U+202A...U+202C), which make
+    /// the server look for a folder that does not exist.
+    private static func clean(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.filter { $0.properties.generalCategory != .format }))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// Accepts "host/share/folder", "smb://host/share" and "\\host\share".
     var smbRoot: URL? {
-        var text = smbAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "\\", with: "/")
+        var text = Self.clean(smbAddress).replacingOccurrences(of: "\\", with: "/")
         if text.lowercased().hasPrefix("smb://") { text = String(text.dropFirst(6)) }
         let parts = text.split(separator: "/").map(String.init)
         guard let host = parts.first else { return nil }
@@ -60,7 +66,7 @@ final class ServerSettings: ObservableObject {
     }
 
     var stashRoot: URL? {
-        let text = stashAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = Self.clean(stashAddress)
         guard let url = URL(string: text), let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https", url.host != nil else { return nil }
         return url
