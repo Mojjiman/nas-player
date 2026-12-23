@@ -26,8 +26,10 @@ struct TagsView: View {
                 Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
             ForEach(videos) { video in
-                Section(video.title) {
+                Section {
                     ForEach(video.tags) { tag in row(tag, in: video) }
+                } header: {
+                    header(video)
                 }
             }
         }
@@ -40,7 +42,6 @@ struct TagsView: View {
         }
         .searchable(text: $search, prompt: "태그나 영상 이름")
         .navigationTitle("시간 태그")
-        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !store.library.videos.isEmpty {
                 ShareLink(item: store.fileURL).accessibilityLabel("태그 파일 내보내기")
@@ -50,12 +51,27 @@ struct TagsView: View {
         .alert("이 영상의 서버 주소가 설정에 없습니다.", isPresented: $missingSource) {}
     }
 
+    private func header(_ video: TaggedVideo) -> some View {
+        HStack(spacing: 12) {
+            if let item = settings.playItem(source: video.source, title: video.title, lengthMs: video.lengthMs) {
+                VideoThumbnail(item: item, showsLength: false).frame(width: 96)
+            }
+            Text(video.title).font(.subheadline.bold()).foregroundStyle(.primary).lineLimit(2)
+        }
+        .textCase(nil)
+        .padding(.vertical, 4)
+    }
+
     private func row(_ tag: TimeTag, in video: TaggedVideo) -> some View {
         Button {
-            if let item = settings.playItem(for: video, startMs: tag.ms) { play(item) } else { missingSource = true }
+            let item = settings.playItem(
+                source: video.source, title: video.title, lengthMs: video.lengthMs, start: .at(ms: tag.ms))
+            if let item { play(item) } else { missingSource = true }
         } label: {
             HStack {
-                Text(Clock.text(tag.ms)).monospacedDigit().foregroundStyle(.secondary)
+                Label(Clock.text(tag.ms), systemImage: "bookmark.fill")
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
                 Text(tag.name.isEmpty ? "이름 없음" : tag.name)
                     .foregroundStyle(tag.name.isEmpty ? .secondary : .primary)
             }
@@ -69,7 +85,6 @@ struct TagsView: View {
 
 private struct RenameTagAlert: ViewModifier {
     @Binding var tag: TimeTag?
-    let done: () -> Void
     @EnvironmentObject private var store: TagStore
     @State private var name = ""
 
@@ -79,9 +94,8 @@ private struct RenameTagAlert: ViewModifier {
                 TextField("이름", text: $name)
                 Button("저장") {
                     store.change { $0.rename(tag.id, to: name) }
-                    done()
                 }
-                Button("취소", role: .cancel) { done() }
+                Button("취소", role: .cancel) {}
             } message: { tag in
                 Text(Clock.text(tag.ms))
             }
@@ -90,8 +104,8 @@ private struct RenameTagAlert: ViewModifier {
 }
 
 extension View {
-    func renameTagAlert(_ tag: Binding<TimeTag?>, done: @escaping () -> Void = {}) -> some View {
-        modifier(RenameTagAlert(tag: tag, done: done))
+    func renameTagAlert(_ tag: Binding<TimeTag?>) -> some View {
+        modifier(RenameTagAlert(tag: tag))
     }
 }
 

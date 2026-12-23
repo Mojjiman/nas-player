@@ -7,6 +7,8 @@ struct StashScene: Decodable, Identifiable {
         let height: Int
         let video_codec: String
         let audio_codec: String
+        /// Seconds.
+        let duration: Double
     }
 
     let id: String
@@ -17,6 +19,8 @@ struct StashScene: Decodable, Identifiable {
         if let title, !title.isEmpty { return title }
         return files.first?.basename ?? "장면 \(id)"
     }
+
+    var lengthMs: Int32 { Int32((files.first?.duration ?? 0) * 1000) }
 
     var detail: String {
         guard let file = files.first else { return "파일 없음" }
@@ -50,7 +54,7 @@ struct StashClient {
     query Scenes($filter: FindFilterType) {
       findScenes(filter: $filter) {
         count
-        scenes { id title files { basename width height video_codec audio_codec } }
+        scenes { id title files { basename width height video_codec audio_codec duration } }
       }
     }
     """
@@ -79,8 +83,13 @@ struct StashClient {
     }
 
     /// VLC cannot send the ApiKey header, so the key goes in the query as Stash's own stream URLs do.
-    func streamURL(sceneID: String) -> URL? {
-        let url = root.appendingPathComponent("scene/\(sceneID)/stream")
+    func streamURL(sceneID: String) -> URL? { sceneURL(sceneID, "stream") }
+
+    /// The cover picture Stash made for the scene.
+    func screenshotURL(sceneID: String) -> URL? { sceneURL(sceneID, "screenshot") }
+
+    private func sceneURL(_ sceneID: String, _ kind: String) -> URL? {
+        let url = root.appendingPathComponent("scene/\(sceneID)/\(kind)")
         guard !apiKey.isEmpty else { return url }
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         components?.queryItems = [URLQueryItem(name: "apikey", value: apiKey)]

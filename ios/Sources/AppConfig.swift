@@ -5,10 +5,11 @@ enum AppConfig {
     static let maxLogLines = 500
     static let visibleLogLines = 200
     static let folderParseTimeoutMilliseconds: Int32 = 20_000
+    /// VLC already leaves out pictures and subtitles; recorders also leave logs beside the videos.
+    static let hiddenFileExtensions: Set<String> = ["log"]
     static let networkCachingMilliseconds = 1500
     static let stashPageSize = 50
     static let stashTimeout: TimeInterval = 15
-    static let skipSeconds: Int32 = 10
     /// Not 1.0: too close to the end there is nothing left to play and no time arrives.
     static let lengthProbePositions = [0.99, 0.9]
     static let lengthProbeAfterMs: Int32 = 1500
@@ -20,4 +21,40 @@ enum AppConfig {
     static let statsInterval: TimeInterval = 1
     static let tagFileName = "tags.json"
     static let controlsHideDelay: TimeInterval = 4
+
+    static let defaultSkipSeconds = 10
+    /// SF Symbols has a numbered arrow for each of these.
+    static let skipSecondsChoices = [5, 10, 15, 30, 60]
+    static let rateChoices = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
+    /// One swipe across the whole picture moves this far; longer jumps are what the slider is for.
+    static let swipeWidthMs: Double = 180_000
+
+    static let maxZoom: CGFloat = 6
+    /// Letting go this close to the fitting or the filling size snaps to it.
+    static let zoomSnap: CGFloat = 0.1
+
+    static let previewWidth: CGFloat = 224
+    static let previewCachingMilliseconds = 300
+    static let previewSeekInterval: TimeInterval = 0.25
+    /// Longer than `seekSettleTime`: a stale time would send the preview to a wrong place.
+    static let previewSettleTime: TimeInterval = 0.4
+    static let previewTries = 3
+    /// A knob that rests this long gets a still picture.
+    static let previewHoldTime: TimeInterval = 1.2
+
+    static let historyFileName = "history.json"
+    static let maxHistory = 200
+    static let progressSaveIntervalMs: Int32 = 10_000
+    static let resumeAfterMs: Int32 = 15_000
+    /// Stopping in the last part counts as having seen the video.
+    static let finishedShare = 0.97
+    static let homeRowLimit = 12
+
+    static let thumbnailFolderName = "thumbnails"
+    static let thumbnailLengthsFileName = "lengths.json"
+    static let thumbnailSize = CGSize(width: 480, height: 270)
+    /// Not VLC's default 0.3: only for that value it seeks by time, which fails on MPEG-TS.
+    static let thumbnailPosition: Float = 0.2
+    static let thumbnailQuality: CGFloat = 0.8
+    static let thumbnailsInMemory = 150
 }

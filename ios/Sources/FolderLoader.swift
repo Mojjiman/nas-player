@@ -19,10 +19,12 @@ enum LoadState: Equatable {
 final class FolderLoader: NSObject, ObservableObject, VLCMediaDelegate {
     @Published private(set) var entries: [FolderEntry] = []
     @Published private(set) var state: LoadState = .idle
+    private(set) var url: URL?
     private var media: VLCMedia?
 
     func load(_ url: URL, options: [String: Any]) {
         state = .loading
+        self.url = url
         let media = VLCMedia(url: url)
         media.addOptions(options)
         media.delegate = self
@@ -50,6 +52,7 @@ final class FolderLoader: NSObject, ObservableObject, VLCMediaDelegate {
         if let list = media.subitems {
             for index in 0..<max(0, list.count) {
                 guard let child = list.media(at: UInt(index)), let url = child.url else { continue }
+                guard !AppConfig.hiddenFileExtensions.contains(url.pathExtension.lowercased()) else { continue }
                 let name = child.metaData.title ?? url.lastPathComponent
                 found.append(FolderEntry(url: url, name: name, isFolder: child.mediaType == .directory))
             }

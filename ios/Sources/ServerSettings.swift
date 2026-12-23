@@ -72,23 +72,29 @@ final class ServerSettings: ObservableObject {
         return url
     }
 
-    /// Rebuilds a playable item from a stored tag; nil when that server is not set up.
-    func playItem(for video: TaggedVideo, startMs: Int32) -> PlayItem? {
+    var stashClient: StashClient? {
+        stashRoot.map { StashClient(root: $0, apiKey: stashAPIKey) }
+    }
+
+    /// Rebuilds a playable item from a stored tag or the history; nil when that server is not set up.
+    func playItem(source: VideoSource, title: String, lengthMs: Int32, start: PlayStart = .resume) -> PlayItem? {
         let url: URL?
+        var pictureURL: URL?
         var options: [String: Any] = [:]
-        switch video.source {
+        switch source {
         case .smb(let path):
             var components = smbRoot.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
             components?.path = path
             url = components?.url
             options = smbOptions
         case .stash(let id):
-            url = stashRoot.flatMap { StashClient(root: $0, apiKey: stashAPIKey).streamURL(sceneID: id) }
+            url = stashClient?.streamURL(sceneID: id)
+            pictureURL = stashClient?.screenshotURL(sceneID: id)
         }
         return url.map {
             PlayItem(
-                title: video.title, url: $0, options: options, source: video.source,
-                startMs: startMs, knownLengthMs: video.lengthMs)
+                title: title, url: $0, options: options, source: source, pictureURL: pictureURL,
+                start: start, knownLengthMs: lengthMs)
         }
     }
 

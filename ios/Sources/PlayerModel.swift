@@ -14,12 +14,47 @@ struct PlayerStats {
     var thermal = "-"
 }
 
+struct MediaTrack: Identifiable, Hashable {
+    /// VLC's own number; -1 turns the track off.
+    let id: Int32
+    let name: String
+}
+
+enum PictureShape: String, CaseIterable, Identifiable {
+    case original = "원본"
+    case wide = "16:9"
+    case classic = "4:3"
+    case cinema = "21:9"
+    var id: String { rawValue }
+    /// Width divided by height; nil leaves it to the file.
+    var aspect: CGFloat? {
+        switch self {
+        case .original: return nil
+        case .wide: return 16.0 / 9
+        case .classic: return 4.0 / 3
+        case .cinema: return 21.0 / 9
+        }
+    }
+}
+
 final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     @Published private(set) var stateText = "준비"
     @Published private(set) var isPlaying = false
     @Published private(set) var positionMs: Int32 = 0
     @Published private(set) var lengthMs: Int32 = 0
     @Published private(set) var stats = PlayerStats()
+    /// Nothing to see yet: opening, stalled, or on the way to the place to start from.
+    @Published private(set) var isWaiting = true
+    @Published private(set) var hasEnded = false
+    @Published private(set) var hasFailed = false
+    @Published private(set) var rate = 1.0
+    @Published private(set) var shape = PictureShape.original
+    /// Shape of the file's picture, 0 while unknown.
+    @Published private var fileAspect: CGFloat = 0
+    @Published private(set) var audioTracks: [MediaTrack] = []
+    @Published private(set) var subtitleTracks: [MediaTrack] = []
+    @Published private(set) var audioTrackID: Int32 = -1
+    @Published private(set) var subtitleTrackID: Int32 = -1
 
     let surface = UIView()
     private let player = VLCMediaPlayer()
@@ -32,6 +67,8 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     private var pendingSeek: PendingSeek?
     private var startMs: Int32?
     private var statedLengthMs: Int32 = 0
+    private var rateIsApplied = false
+    private var lengthIsUnknowable = false
 
     private struct PendingSeek {
         let targetMs: Int32
@@ -43,7 +80,13 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     // Order of VLCMediaPlayerState.
     private static let stateNames = ["정지", "여는 중", "버퍼링", "끝", "오류", "재생", "일시정지", "트랙 추가"]
 
-    func start(_ item: PlayItem) {
+    var pictureAspect: CGFloat { shape.aspect ?? fileAspect }
+    /// False while the position is not yet the user's: the video has to reach the place to start from first.
+    var isAtUserPosition: Bool { startMs == nil && positionMs > 0 }
+    /// Turns times into positions for the preview, the same way seeking does.
+    var seekMap: TimeMap? { statedLengthMs > 0 ? TimeMap(lengthMs: statedLengthMs) : timeMap }
+
+    func start(_ item: PlayItem, fromMs startMs: Int32?, rate: Double) {
         do {
             // Without the playback category the silent switch mutes videos.
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
@@ -52,20 +95,31 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             AppLog.shared.add("오디오 세션 오류: \(error.localizedDescription)")
         }
         self.item = item
-        startMs = item.startMs
+        self.rate = rate
         surface.backgroundColor = .black
-        let media = VLCMedia(url: item.url)
-        media.addOptions(item.options)
-        media.addOptions(["network-caching": AppConfig.networkCachingMilliseconds])
+        // VLC puts its own tap recognizer on this view.
+        surface.isUserInteractionEnabled = false
         player.drawable = surface
         player.delegate = self
-        player.media = media
         AppLog.shared.add("재생 시작: \(item.title)")
-        player.play()
+        open(item, fromMs: startMs)
         UIApplication.shared.isIdleTimerDisabled = true
         timer = Timer.scheduledTimer(withTimeInterval: AppConfig.statsInterval, repeats: true) { [weak self] _ in
             self?.updateStats()
         }
+    }
+
+    private func open(_ item: PlayItem, fromMs startMs: Int32?) {
+        self.startMs = startMs
+        // Shown right away, although the video gets there a moment later.
+        if let startMs { positionMs = startMs }
+        rateIsApplied = false
+        pendingSeek = nil
+        let media = VLCMedia(url: item.url)
+        media.addOptions(item.options)
+        media.addOptions(["network-caching": AppConfig.networkCachingMilliseconds])
+        player.media = media
+        player.play()
     }
 
     func stop() {
@@ -79,12 +133,58 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     }
 
     func togglePlay() {
-        if player.isPlaying { player.pause() } else { player.play() }
+        if hasEnded || hasFailed {
+            // A lost connection also looks like the end: then go on from where it broke off.
+            let sawAll = lengthMs > 0 && Double(positionMs) >= Double(lengthMs) * AppConfig.finishedShare
+            reopen(atMs: sawAll ? 0 : positionMs)
+        } else if player.isPlaying { player.pause() } else { player.play() }
+    }
+
+    /// VLC does not seek in a stream that is over.
+    private func reopen(atMs ms: Int32) {
+        guard let item else { return }
+        hasEnded = false
+        hasFailed = false
+        isWaiting = true
+        positionMs = ms
+        open(item, fromMs: ms > 0 ? ms : nil)
+    }
+
+    func setRate(_ value: Double) {
+        rate = value
+        player.rate = Float(value)
+    }
+
+    func setShape(_ value: PictureShape) {
+        shape = value
+        guard value != .original else {
+            player.videoAspectRatio = nil
+            return
+        }
+        // VLC copies the text.
+        value.rawValue.withCString { player.videoAspectRatio = UnsafeMutablePointer(mutating: $0) }
+    }
+
+    func selectAudio(_ id: Int32) {
+        player.currentAudioTrackIndex = id
+        audioTrackID = id
+    }
+
+    func selectSubtitle(_ id: Int32) {
+        player.currentVideoSubTitleIndex = id
+        subtitleTrackID = id
     }
 
     func seek(toMs target: Int32) {
         let clamped = max(0, lengthMs > 0 ? min(target, lengthMs) : target)
+        if hasEnded || hasFailed { return reopen(atMs: clamped) }
         positionMs = clamped
+        // Without a length VLC cannot jump yet; `refresh` does it as soon as there is one.
+        guard lengthMs > 0 || lengthIsUnknowable else {
+            startMs = clamped
+            return
+        }
+        startMs = nil
         if statedLengthMs <= 0, let map = timeMap {
             pendingSeek = PendingSeek(targetMs: clamped, position: map.position(forMs: clamped))
             player.position = Float(pendingSeek?.position ?? 0)
@@ -111,11 +211,16 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     }
 
     private func findLengthIfMissing() {
-        guard statedLengthMs <= 0, positionMs > 0, let item else { return }
+        guard statedLengthMs <= 0, player.time.intValue > 0, let item else { return }
         if timeMap == nil, item.knownLengthMs > 0 { timeMap = TimeMap(lengthMs: item.knownLengthMs) }
-        guard probe == nil, positionMs >= AppConfig.lengthProbeAfterMs else { return }
+        guard probe == nil, player.time.intValue >= AppConfig.lengthProbeAfterMs else { return }
         probe = LengthProbe(item) { [weak self] map in
             if let map { self?.timeMap = map }
+            // Then there is no way to get to the start place either; do not wait for it.
+            if self?.timeMap == nil {
+                self?.lengthIsUnknowable = true
+                self?.startMs = nil
+            }
             AppLog.shared.add(map.map { "길이를 파일 끝에서 찾음: \($0.lengthMs / 1000)초" } ?? "길이를 찾지 못했습니다.")
         }
     }
@@ -139,14 +244,22 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         if logState, name != stateText { AppLog.shared.add("상태: \(name)") }
         stateText = name
         isPlaying = player.isPlaying
-        if pendingSeek == nil { positionMs = player.time.intValue }
+        hasEnded = player.state == .ended
+        hasFailed = player.state == .error
+        // VLC says "buffering" during normal playback too.
+        let isLoading = !player.isPlaying && (player.state == .opening || player.state == .buffering)
+        isWaiting = !hasEnded && !hasFailed && (isLoading || startMs != nil)
+        // A player that is over reports time 0, which would erase how far the user got.
+        guard !hasEnded, !hasFailed, player.state != .stopped else { return }
+        if pendingSeek == nil, startMs == nil { positionMs = player.time.intValue }
+        if !rateIsApplied, player.time.intValue > 0 {
+            rateIsApplied = true
+            if rate != 1 { player.rate = Float(rate) }
+        }
         statedLengthMs = player.media?.length.intValue ?? 0
         findLengthIfMissing()
         lengthMs = statedLengthMs > 0 ? statedLengthMs : timeMap?.lengthMs ?? 0
-        if let start = startMs, lengthMs > 0, positionMs > 0 {
-            startMs = nil
-            seek(toMs: start)
-        }
+        if let start = startMs, lengthMs > 0, player.time.intValue > 0 { seek(toMs: start) }
     }
 
     private func updateStats() {
@@ -161,6 +274,7 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             let width = (track[VLCMediaTracksInformationVideoWidth] as? NSNumber)?.intValue ?? 0
             let height = (track[VLCMediaTracksInformationVideoHeight] as? NSNumber)?.intValue ?? 0
             next.size = "\(width)×\(height)"
+            fileAspect = Self.aspect(of: track, width: width, height: height)
             let rate = (track[VLCMediaTracksInformationFrameRate] as? NSNumber)?.doubleValue ?? 0
             let base = (track[VLCMediaTracksInformationFrameRateDenominator] as? NSNumber)?.doubleValue ?? 0
             if base > 0 { next.fps = String(format: "%.2f", rate / base) }
@@ -178,6 +292,33 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         next.memoryMB = Self.memoryFootprintMB()
         next.thermal = Self.thermalName(ProcessInfo.processInfo.thermalState)
         stats = next
+        updateTracks()
+    }
+
+    private static func aspect(of track: [String: Any], width: Int, height: Int) -> CGFloat {
+        guard width > 0, height > 0 else { return 0 }
+        // Broadcast recordings can have pixels that are not square.
+        let pixel = (track[VLCMediaTracksInformationSourceAspectRatio] as? NSNumber)?.doubleValue ?? 0
+        let pixelBase = (track[VLCMediaTracksInformationSourceAspectRatioDenominator] as? NSNumber)?.doubleValue ?? 0
+        let square = pixel > 0 && pixelBase > 0 ? pixel / pixelBase : 1
+        let aspect = Double(width) * square / Double(height)
+        // From libvlc_video_orient_left_top on, the picture is stored lying on its side.
+        let orientation = (track[VLCMediaTracksInformationVideoOrientation] as? NSNumber)?.intValue ?? 0
+        return CGFloat(orientation >= 4 ? 1 / aspect : aspect)
+    }
+
+    private func updateTracks() {
+        audioTracks = Self.tracks(player.audioTrackIndexes, player.audioTrackNames)
+        subtitleTracks = Self.tracks(player.videoSubTitlesIndexes, player.videoSubTitlesNames)
+        audioTrackID = player.currentAudioTrackIndex
+        subtitleTrackID = player.currentVideoSubTitleIndex
+    }
+
+    private static func tracks(_ ids: [Any], _ names: [Any]) -> [MediaTrack] {
+        zip(ids, names).compactMap { id, name in
+            guard let id = (id as? NSNumber)?.int32Value else { return nil }
+            return MediaTrack(id: id, name: id == -1 ? "끔" : name as? String ?? "트랙 \(id)")
+        }
     }
 
     private var summary: String {

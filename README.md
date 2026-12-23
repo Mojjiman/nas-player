@@ -2,9 +2,9 @@
 
 NAS 폴더(SMB)와 Stash의 영상을 재생하고, 보던 시점에 태그를 달아 바로 이동하는 개인용 iOS 플레이어.
 
-지금은 **0.0.1 시험 앱**이다. VLCKit을 넣은 앱이 무료 Apple ID로 설치되는지, NAS·Stash의 영상과 4K가 재생되는지만 본다. 시간 태그는 아직 없다.
+지금 판은 **0.2.0**이다. 홈(이어보기·최근 태그), 폴더, 태그, 설정 탭과 썸네일이 있고, 재생 화면에서 확대, 좌우 밀기 이동, 미리보기, 시간 태그를 쓴다.
 
-- 대상: iPhone, iOS 17 이상
+- 대상: iPhone, iOS 26 이상
 - 저장소: GitHub 비공개(Mac이 없어 Actions macOS 러너로 빌드)
 - 재생 엔진: MobileVLCKit 3.7.5 (LGPL v2.1). 저장소에 넣지 않고 `scripts/fetch-vlckit.sh`가 해시를 확인하며 받는다.
 - 비밀번호와 API 키는 iPhone Keychain에만 둔다. 앱 로그에서도 가린다.

@@ -1,43 +1,54 @@
 import SwiftUI
 
 struct SettingsView: View {
-    @EnvironmentObject private var settings: ServerSettings
-    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var playback: PlaybackSettings
+    @EnvironmentObject private var watched: HistoryStore
+    @EnvironmentObject private var thumbnails: ThumbnailStore
+    @State private var confirmsHistory = false
+    @State private var confirmsThumbnails = false
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("주소/공유폴더", text: $settings.smbAddress).keyboardType(.URL)
-                    TextField("계정", text: $settings.smbUser)
-                    SecureField("비밀번호", text: $settings.smbPassword)
-                } header: {
-                    Text("NAS 폴더 (SMB)")
-                } footer: {
-                    Text("예: 192.168.0.10/video")
+        Form {
+            Section("연결") {
+                NavigationLink { ServerSettingsView() } label: {
+                    Label("NAS 폴더 · Stash", systemImage: "externaldrive.connected.to.line.below")
                 }
-                Section {
-                    TextField("https://…", text: $settings.stashAddress).keyboardType(.URL)
-                    SecureField("API 키 (로그인을 켠 경우)", text: $settings.stashAPIKey)
-                } header: {
-                    Text("Stash")
-                } footer: {
-                    Text("API 키는 Stash 설정 → 보안에서 만듭니다. 비밀번호와 키는 이 iPhone의 Keychain에만 저장합니다.")
-                }
-                if let error = settings.error { Text(error).foregroundStyle(.red) }
             }
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .navigationTitle("연결 설정")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("저장") {
-                        settings.save()
-                        if settings.error == nil { dismiss() }
-                    }
+            Section {
+                Picker("기본 재생 속도", selection: $playback.rate) {
+                    ForEach(AppConfig.rateChoices, id: \.self) { Text(PlaybackSettings.rateText($0)).tag($0) }
                 }
+                Picker("건너뛰기 간격", selection: $playback.skipSeconds) {
+                    ForEach(AppConfig.skipSecondsChoices, id: \.self) { Text("\($0)초").tag($0) }
+                }
+                Toggle("보던 곳부터 이어보기", isOn: $playback.resumes)
+                Toggle("화면 가득 채워서 시작", isOn: $playback.fillsScreen)
+            } header: {
+                Text("재생")
+            } footer: {
+                Text("재생 화면의 메뉴에서 바꾼 속도와 화면은 그 영상에만 적용됩니다.")
+            }
+            Section("저장한 것") {
+                Button("시청 기록 지우기", role: .destructive) { confirmsHistory = true }
+                    .disabled(watched.history.videos.isEmpty)
+                    .confirmationDialog(
+                        "시청 기록과 이어보기 위치를 모두 지웁니다. 시간 태그는 남습니다.",
+                        isPresented: $confirmsHistory, titleVisibility: .visible
+                    ) {
+                        Button("지우기", role: .destructive) { watched.change { $0.videos = [] } }
+                    }
+                Button("썸네일 지우기", role: .destructive) { confirmsThumbnails = true }
+                    .confirmationDialog(
+                        "저장한 썸네일을 지웁니다. 목록을 열면 다시 만듭니다.",
+                        isPresented: $confirmsThumbnails, titleVisibility: .visible
+                    ) {
+                        Button("지우기", role: .destructive) { thumbnails.removeAll() }
+                    }
+            }
+            Section {
+                NavigationLink { DiagnosticsView() } label: { Label("진단", systemImage: "stethoscope") }
             }
         }
+        .navigationTitle("설정")
     }
 }
