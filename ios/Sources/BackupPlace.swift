@@ -1,23 +1,10 @@
 import Foundation
 
-/// A folder that keeps the backups. Its calls wait: not for the main thread.
-protocol BackupPlace {
-    /// Tells it apart from other places.
-    var key: String { get }
-    /// For the user.
-    var name: String { get }
-    /// The names of the files.
-    func names() throws -> [String]
-    func read(_ name: String) throws -> Data
-    /// Replaces a file of that name.
-    func write(_ data: Data, as name: String) throws
-    func close()
-}
-
 /// A folder of the app at the top of a shared folder on the NAS.
 final class NASBackupPlace: BackupPlace {
     let key: String
     let name: String
+    let replacesAtOnce = false
     private let folder: ShareFolder
 
     init?(share: String, serverID: String, settings: ServerSettings) {
@@ -44,6 +31,7 @@ final class PickedBackupPlace: BackupPlace {
 
     let key: String
     let name: String
+    let replacesAtOnce = true
     /// To be saved in place of the old one, when iOS asks for it.
     let bookmark: Data
     private let url: URL

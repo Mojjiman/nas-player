@@ -250,6 +250,24 @@ enum TransportStream {
         return pts
     }
 
+    /// The length of a recording, from the latest picture in its last part. That part begins at `offset`.
+    static func end(
+        of tail: [UInt8], at offset: UInt64, size: UInt64, _ program: Program, _ clock: StreamClock
+    ) -> TimeMap? {
+        var last: (place: Int, ms: Int32)?
+        forEachPacket(tail, from: 0) { place, packet in
+            if packet.pid == program.videoPID, packet.isUnitStart,
+               let pts = readHeader(of: Array(tail[packet.payload]))?.pts {
+                // Pictures are not in the order of their times.
+                let ms = clock.ms(pts)
+                if ms > last?.ms ?? 0 { last = (place, ms) }
+            }
+            return true
+        }
+        guard let last, offset + UInt64(last.place) > 0 else { return nil }
+        return TimeMap(position: Double(offset + UInt64(last.place)) / Double(size), ms: last.ms)
+    }
+
     private static func join(_ bytes: [UInt8], _ parts: [Range<Int>]) -> [UInt8] {
         var all: [UInt8] = []
         all.reserveCapacity(parts.count * packetSize)

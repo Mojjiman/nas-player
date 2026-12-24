@@ -29,15 +29,19 @@ final class ShareFile {
             close()
             throw Failure(step: "열기", code: 0)
         }
-        var facts = smb2_stat_64()
-        try withUnsafeMutablePointer(to: &facts) { facts in
-            _ = try connection.ask("크기") { smb2_fstat_async($0, file, facts, ShareConnection.answered, $1) }
-        }
-        guard facts.smb2_size > 0 else {
+        // libsmb2 fills in its own idea of this struct, and from 7.0.0 on that is longer than the copy in the
+        // bridging header.
+        let room = UnsafeMutableRawPointer.allocate(byteCount: 256, alignment: 8)
+        defer { room.deallocate() }
+        room.initializeMemory(as: UInt8.self, repeating: 0, count: 256)
+        let facts = room.assumingMemoryBound(to: smb2_stat_64.self)
+        _ = try connection.ask("크기") { smb2_fstat_async($0, file, facts, ShareConnection.answered, $1) }
+        let size = facts.pointee.smb2_size
+        guard size > 0 else {
             close()
             throw Failure(step: "크기", code: 0)
         }
-        size = facts.smb2_size
+        self.size = size
         self.file = file
     }
 
@@ -76,7 +80,8 @@ final class ShareFile {
 final class ShareFolder {
     private let path: String
     private let access: ShareAccess
-    private lazy var connection = ShareConnection(access)
+    /// More patient than for playing: the disks of the NAS may have to start up first.
+    private lazy var connection = ShareConnection(access, timeout: AppConfig.backupTimeout)
 
     /// `path` begins behind the shared folder.
     init(path: String, access: ShareAccess) {
@@ -97,18 +102,33 @@ final class ShareFolder {
 
     func read(_ name: String) throws -> Data {
         let file = ShareFile(path: path + "/" + name, on: connection)
-        try file.open()
+        do {
+            try file.open()
+        } catch let error as ShareConnection.Failure where error.step == "크기" && error.code == 0 {
+            // Empty: writing it was interrupted.
+            return Data()
+        }
         return Data(try file.read(at: 0, count: Int(file.size)))
     }
 
-    /// Replaces the file, and reads it again to be sure of it.
-    func write(_ data: Data, as name: String) throws {
-        do {
-            _ = try connection.ask("폴더") { smb2_mkdir_async($0, path, ShareConnection.answered, $1) }
-        } catch let error as ShareConnection.Failure where error.code == -EEXIST {}
-        let place = path + "/" + name
-        let opened = try connection.ask("만들기") {
+    /// Empties the file or makes a new one.
+    private func create(_ place: String) throws -> ShareConnection.Answer {
+        try connection.ask("만들기") {
             smb2_open_async($0, place, O_WRONLY | O_CREAT | O_TRUNC, ShareConnection.answered, $1)
+        }
+    }
+
+    /// Replaces the file, and reads it again to be sure of it. Not in one step: libsmb2 cannot put a finished
+    /// file in the place of another.
+    func write(_ data: Data, as name: String) throws {
+        let place = path + "/" + name
+        let opened: ShareConnection.Answer
+        do {
+            opened = try create(place)
+        } catch let error as ShareConnection.Failure where error.step == "만들기" && error.code == -ENOENT {
+            // The first backup finds no folder.
+            _ = try connection.ask("폴더") { smb2_mkdir_async($0, path, ShareConnection.answered, $1) }
+            opened = try create(place)
         }
         guard let file = opened.data.map({ OpaquePointer($0) }) else {
             throw ShareConnection.Failure(step: "만들기", code: 0)

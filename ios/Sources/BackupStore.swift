@@ -35,6 +35,7 @@ final class BackupStore: ObservableObject {
         static let install = "backupInstall"
         static let usesNAS = "backupUsesNAS"
         static let folder = "backupFolder"
+        static let folderName = "backupFolderName"
         static let done = "backupDone"
         static let seen = "backupSeenPlaces"
     }
@@ -60,6 +61,7 @@ final class BackupStore: ObservableObject {
     var isPaused = false { didSet { if oldValue, !isPaused { backUpSoon() } } }
 
     private var stores: Stores?
+    private var running: Task<Void, Never>?
     private var changes: Set<AnyCancellable> = []
     private let asks = PassthroughSubject<Void, Never>()
     private let queue = DispatchQueue(label: "local.nasplayer.backup", qos: .utility)
@@ -82,7 +84,7 @@ final class BackupStore: ObservableObject {
             }
         }
         if install.isEmpty { beginAnew() }
-        folderName = pickedFolder?.name
+        folderName = defaults.string(forKey: Key.folderName)
     }
 
     /// From here on the files have a new name, and the ones from before are offered to the user.
@@ -102,7 +104,10 @@ final class BackupStore: ObservableObject {
             stores.watched.$history.map { _ in }.eraseToAnyPublisher(),
             stores.settings.$nas.map { _ in }.eraseToAnyPublisher(),
             stores.choices.$choices.map { _ in }.eraseToAnyPublisher(),
-            NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).map { _ in }.eraseToAnyPublisher(),
+            // Saving a backup changes UserDefaults too.
+            NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+                .map { [defaults] _ in AppConfig.backupSettingKeys.map { SavedSetting(defaults.object(forKey: $0)) } }
+                .removeDuplicates().map { _ in }.eraseToAnyPublisher(),
             NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification).map { _ in }
                 .eraseToAnyPublisher(),
             asks.eraseToAnyPublisher()
@@ -128,23 +133,33 @@ final class BackupStore: ObservableObject {
         }
         id = application.beginBackgroundTask(withName: "backup") { end() }
         Task {
-            await backUp()
+            await backUp(isLeaving: true)
             end()
         }
     }
 
     // MARK: Places
 
-    private var pickedFolder: PickedBackupPlace? {
+    /// nil without one, or when it cannot be opened.
+    private func pickedFolder() async -> PickedBackupPlace? {
         guard let bookmark = defaults.data(forKey: Key.folder) else { return nil }
         do {
-            let place = try PickedBackupPlace(bookmark: bookmark)
+            let place = try await working { try PickedBackupPlace(bookmark: bookmark) }
+            // Another one was picked meanwhile.
+            guard defaults.data(forKey: Key.folder) == bookmark else { return nil }
             if place.bookmark != bookmark { defaults.set(place.bookmark, forKey: Key.folder) }
+            setFolderName(place.name)
             return place
         } catch {
             problems[.folder] = Self.explain(error)
             return nil
         }
+    }
+
+    private func setFolderName(_ name: String?) {
+        guard folderName != name else { return }
+        folderName = name
+        defaults.set(name, forKey: Key.folderName)
     }
 
     /// One for each shared folder in use. New backups go to the first.
@@ -173,7 +188,7 @@ final class BackupStore: ObservableObject {
         do {
             let place = try PickedBackupPlace(picked: url)
             defaults.set(place.bookmark, forKey: Key.folder)
-            folderName = place.name
+            setFolderName(place.name)
             problems[.folder] = nil
             Task { await backUp(isAsked: true) }
         } catch {
@@ -184,28 +199,44 @@ final class BackupStore: ObservableObject {
     /// What is in it stays.
     func forgetFolder() {
         defaults.removeObject(forKey: Key.folder)
-        folderName = nil
+        setFolderName(nil)
         done[Target.folder.rawValue] = nil
         problems[.folder] = nil
     }
 
     // MARK: Saving
 
-    /// `isAsked`: also when nothing has changed.
-    func backUp(isAsked: Bool = false) async {
-        guard let stores, !isRunning, isAsked || !isPaused else { return }
+    /// `isAsked`: also when nothing has changed. `isLeaving`: also with a video open, which stops reading then.
+    /// One after the other: what changes during a backup is saved by the next.
+    func backUp(isAsked: Bool = false, isLeaving: Bool = false) async {
+        let before = running
+        let task = Task {
+            await before?.value
+            await run(isAsked: isAsked, isLeaving: isLeaving)
+        }
+        running = task
+        await task.value
+    }
+
+    private func run(isAsked: Bool, isLeaving: Bool) async {
+        guard let stores, isAsked || isLeaving || !isPaused else { return }
         isRunning = true
         defer { isRunning = false }
-        let nas = nasPlaces, folder = pickedFolder
-        for place in Self.joined(usesNAS ? nas : [], folder) where !seen.contains(place.key) {
+        let nas = nasPlaces, folder = await pickedFolder()
+        // iOS gives little time for leaving.
+        for place in Self.joined(usesNAS ? nas : [], folder) where !isLeaving && !seen.contains(place.key) {
             await look(in: place)
         }
+        let content = withoutPhotos(stores)
         let backup: Backup, mark: String
         do {
-            backup = try makeBackup(stores)
-            var content = backup
-            content.madeAt = Date(timeIntervalSince1970: 0)
-            mark = SHA256.hash(data: try content.encoded()).map { String(format: "%02x", $0) }.joined()
+            let made = try await working {
+                var backup = content
+                backup.folderPhotos = try FolderChoiceStore.photoFiles(content.folderChoices)
+                return (backup, try Self.mark(of: backup))
+            }
+            backup = made.0
+            mark = made.1
         } catch {
             AppLog.shared.add("백업을 만들지 못했습니다: \(error.localizedDescription)")
             return
@@ -218,29 +249,49 @@ final class BackupStore: ObservableObject {
     private func save(_ backup: Backup, _ mark: String, _ target: Target, _ place: BackupPlace, _ isAsked: Bool) async {
         let last = done[target.rawValue]
         guard isAsked || last?.mark != mark || last?.place != place.key else { return }
-        let file = BackupName(backup.madeAt, install: install).file
+        let name = BackupName(backup.madeAt, install: install)
         do {
-            let data = try backup.encoded()
-            try await working { try place.write(data, as: file) } finally: { place.close() }
-            done[target.rawValue] = Done(
-                date: backup.madeAt, place: place.key, tagCount: backup.tags.tagCount, mark: mark)
-            defaults.set(try JSONEncoder().encode(done), forKey: Key.done)
+            let size = try await working {
+                let data = try backup.encoded()
+                try place.save(data, as: name)
+                return data.count
+            } finally: { place.close() }
+            remember(Done(date: backup.madeAt, place: place.key, tagCount: backup.tags.tagCount, mark: mark), target)
             problems[target] = nil
-            AppLog.shared.add("백업함: \(place.name)/\(file), 태그 \(backup.tags.tagCount)개, \(data.count / 1024)KB")
+            AppLog.shared.add("백업함: \(place.name)/\(name.file), 태그 \(backup.tags.tagCount)개, \(size / 1024)KB")
         } catch {
+            // The file may be cut off now, so the next one counts as changed whatever is in it.
+            if let last { remember(Done(date: last.date, place: last.place, tagCount: last.tagCount, mark: ""), target) }
             let reason = Self.explain(error)
             if problems[target] != reason { AppLog.shared.add("백업하지 못했습니다(\(place.name)): \(reason)") }
             problems[target] = reason
         }
     }
 
-    private func makeBackup(_ stores: Stores) throws -> Backup {
+    private func remember(_ last: Done, _ target: Target) {
+        done[target.rawValue] = last
+        do {
+            defaults.set(try JSONEncoder().encode(done), forKey: Key.done)
+        } catch {
+            AppLog.shared.add("백업한 때를 저장하지 못했습니다: \(error.localizedDescription)")
+        }
+    }
+
+    /// The same for the same content, whenever it was made.
+    private nonisolated static func mark(of backup: Backup) throws -> String {
+        var content = backup
+        content.madeAt = Date(timeIntervalSince1970: 0)
+        return SHA256.hash(data: try content.encoded()).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Reading the photos takes too long for the main thread.
+    private func withoutPhotos(_ stores: Stores) -> Backup {
         var settings: [String: SavedSetting] = [:]
         for key in AppConfig.backupSettingKeys { settings[key] = SavedSetting(defaults.object(forKey: key)) }
         return Backup(
             madeAt: Date(), tags: stores.tags.library, history: stores.watched.history, nas: stores.settings.nas,
             stashAddress: stores.settings.savedStashAddress, folderChoices: stores.choices.choices,
-            folderPhotos: try stores.choices.photoFiles(), settings: settings)
+            folderPhotos: [:], settings: settings)
     }
 
     // MARK: Bringing back
@@ -248,15 +299,12 @@ final class BackupStore: ObservableObject {
     /// Whether an earlier installation has left something here.
     private func look(in place: BackupPlace) async {
         do {
-            let names = BackupName.newestFirst(try await working { try place.names() })
-            let others = names.filter { $0.install != install }
-            var newest: Backup?
-            // Several can be from the same day; only their content tells the time.
-            for name in others where name.day == others.first?.day {
-                let backup = try Backup(try await working { try place.read(name.file) })
-                if !backup.isEmpty, backup.madeAt > newest?.madeAt ?? .distantPast { newest = backup }
+            let install = install
+            let found = try await working { try place.newest(notFrom: install) } finally: { place.close() }
+            if !found.skipped.isEmpty {
+                AppLog.shared.add("읽을 수 없는 백업을 건너뜀(\(place.name)): \(found.skipped.joined(separator: ", "))")
             }
-            guard let newest else {
+            guard let newest = found.backup else {
                 seen.insert(place.key)
                 return
             }
@@ -268,7 +316,6 @@ final class BackupStore: ObservableObject {
         } catch {
             AppLog.shared.add("전의 백업을 찾지 못했습니다(\(place.name)): \(Self.explain(error))")
         }
-        queue.async { place.close() }
     }
 
     /// Either way it is not asked again; the settings still list every backup.
@@ -282,7 +329,7 @@ final class BackupStore: ObservableObject {
     func all() async -> [Found] {
         var found: [Found] = []
         var isUnreachable = false
-        for place in Self.joined(nasPlaces, pickedFolder) {
+        for place in Self.joined(nasPlaces, await pickedFolder()) {
             do {
                 found += BackupName.newestFirst(try await working { try place.names() } finally: { place.close() })
                     .map { Found(name: $0, place: place) }
@@ -297,7 +344,7 @@ final class BackupStore: ObservableObject {
 
     func open(_ found: Found) async -> Backup? {
         do {
-            return try Backup(try await working { try found.place.read(found.name.file) } finally: { found.place.close() })
+            return try await working { try found.place.backup(found.name) } finally: { found.place.close() }
         } catch {
             note = "백업을 읽지 못했습니다: \(Self.explain(error))"
             return nil

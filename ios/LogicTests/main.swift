@@ -388,6 +388,12 @@ for (name, codec, starts) in recordings {
         check(place == sample.count && place > 100, "\(name): 길이로 이은 그림")
     }
     let last = starts[3]
+    let size = UInt64(bytes.count)
+    for offset in [0, bytes.count / 2 + 77] {
+        let end = TransportStream.end(of: Array(bytes[offset...]), at: UInt64(offset), size: size, program, clock)
+        check(end.map { (4_740...5_200).contains($0.lengthMs) } ?? false, "\(name): 끝에서 찾은 길이 \(end?.lengthMs ?? -1)")
+    }
+    check(TransportStream.end(of: [1, 2, 3], at: 5, size: 8, program, clock) == nil, "\(name): 끝에 그림이 없음")
     check(keyFrame(bytes, from: last + 188, program, isAtEnd: true) == nil, "\(name): 마지막 키프레임 뒤")
     // Far enough to see what kind of picture it is.
     let cut = Array(bytes[..<(last + (codec == .hevc ? 15 : 5) * 188)])
@@ -496,6 +502,75 @@ var newChoices = FolderChoices()
 newChoices.merge(keptChoices, servers: ids)
 check(newChoices.byFolder["/t/y"] != nil && newChoices.byFolder[ids[NASServer.firstID]! + "/s/x"] == .photo(file: "p.jpg")
     && newChoices.photos == ["p.jpg"], "폴더 그림")
+
+// Writing a backup that breaks off at any point leaves a whole one behind.
+final class PaperPlace: BackupPlace {
+    struct Broken: Error {}
+    let key = "paper", name = "paper"
+    let replacesAtOnce: Bool
+    var files: [String: Data] = [:]
+    /// Writes that still succeed.
+    var left = Int.max
+    init(replacesAtOnce: Bool = false) { self.replacesAtOnce = replacesAtOnce }
+    func names() -> [String] { files.keys.sorted() }
+    func read(_ name: String) throws -> Data {
+        guard let data = files[name] else { throw Broken() }
+        return data
+    }
+    func write(_ data: Data, as name: String) throws {
+        guard left > 0 else {
+            files[name] = data.prefix(data.count / 2)
+            throw Broken()
+        }
+        left -= 1
+        files[name] = data
+    }
+    func close() {}
+}
+do {
+    let today = BackupName(day: "2026-12-24", install: "old")
+    var later = backup
+    later.madeAt = day + 100
+    for good in 0...2 {
+        let paper = PaperPlace()
+        try paper.save(backup.encoded(), as: today)
+        paper.left = good
+        let isDone = (try? paper.save(later.encoded(), as: today)) != nil
+        let rest = try paper.backup(today)
+        check(isDone == (good == 2) && rest == (good == 0 ? backup : later), "쓰다 끊긴 백업 \(good)")
+        check(try paper.newest(notFrom: "new").backup == rest, "끊긴 뒤에도 찾는다 \(good)")
+    }
+    let paper = PaperPlace(replacesAtOnce: true)
+    try paper.save(backup.encoded(), as: BackupName(day: "2026-12-22", install: "old"))
+    check(paper.files.count == 1, "한 번에 바뀌는 곳에는 예비가 없다")
+    try paper.save(later.encoded(), as: BackupName(day: "2026-12-25", install: "new"))
+    paper.files["cue-2026-12-23-old.json"] = Data()
+    paper.files["cue-2026-12-24-newer.json"] = Data(#"{"format":99}"#.utf8)
+    let found = try paper.newest(notFrom: "new")
+    check(found.backup == backup && found.skipped == ["cue-2026-12-24-newer.json", "cue-2026-12-23-old.json"],
+          "읽을 수 없는 백업은 건너뛴다: \(found.skipped)")
+    check(try PaperPlace().newest(notFrom: "new").backup == nil, "빈 곳")
+
+    // As 0.9.0 wrote it. Has to stay readable.
+    let old = #"""
+        {"folderChoices":{"byFolder":{"/s/x":{"photo":{"file":"p.jpg"}}},"version":1},"folderPhotos":{"p.jpg":"AQID"},
+        "format":1,"history":{"version":1,"videos":[{"lengthMs":10,"openedAt":0,"positionMs":5,
+        "source":{"smb":{"path":"/s/a.ts"}},"title":"a"}]},"madeAt":800000000,
+        "nas":{"folders":[{"id":"6F9619FF-8B86-4011-B42D-00C04FC964FF","name":"s","path":"/s","serverID":"first"}],
+        "servers":[{"host":"host","id":"first","isRemoved":false,"user":"me"}],"version":1},
+        "settings":{"playbackRate":1.5,"playsNext":true,"tagOrder":"time"},"stashAddress":"",
+        "tags":{"version":1,"videos":[{"id":"6F9619FF-8B86-D011-B42D-00CF4FC964FF","lengthMs":10,
+        "source":{"smb":{"path":"/s/a.ts"}},"tags":[{"createdAt":0,"id":"6F9619FF-8B86-D011-B42D-00CF4FC964AA","ms":5,"name":"a"}],
+        "title":"a","updatedAt":0}]}}
+        """#
+    let read = try Backup(Data(old.utf8))
+    check(read.tags.tagCount == 1 && read.nas.folders.count == 1 && read.history.videos.count == 1
+        && read.settings["playsNext"] == .flag(true) && read.folderPhotos["p.jpg"]?.count == 3, "0.9.0의 백업")
+} catch {
+    check(false, "백업 저장: \(error)")
+}
+check(Backup.withoutSecrets("http://me:word@host:9999/?apikey=x#y") == "http://host:9999/", "주소 속 비밀번호와 키")
+check(Backup.withoutSecrets("http://host:9999") == "http://host:9999" && Backup.withoutSecrets("host") == "host", "보통 주소")
 
 // Single pictures: 100 of them, 40 ms apart, whatever the order in the file and however it is cut up for reading.
 for (name, codec, starts) in recordings {

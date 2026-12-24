@@ -13,12 +13,16 @@ struct DiagnosticsView: View {
                 LabeledContent("iOS", value: UIDevice.current.systemVersion)
             }
             section("앱 로그", log.lines)
+            section("지난 실행", log.earlier)
             section("VLC 로그", log.vlcLines)
         }
         .navigationTitle("진단")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            Button("복사") { UIPasteboard.general.string = (log.lines + ["--- VLC"] + log.vlcLines).joined(separator: "\n") }
+            Button("복사") { 
+                UIPasteboard.general.string = (log.earlier + ["--- 이번 실행"] + log.lines + ["--- VLC"] + log.vlcLines)
+                    .joined(separator: "\n")
+            }
         }
     }
 

@@ -133,6 +133,14 @@ final class ServerSettings: ObservableObject {
         var next = nas
         let ids = next.merge(old)
         guard store(next) else { return nil }
+        // The keychain can outlive the app: then the servers are ready at once.
+        for server in nas.connected where passwords[server.id] == nil {
+            do {
+                passwords[server.id] = try KeychainStore.load(.smbPassword(serverID: server.id))
+            } catch {
+                report("저장한 비밀번호를 읽지 못했습니다: \(error.localizedDescription)")
+            }
+        }
         if savedStashAddress.isEmpty, !address.isEmpty {
             stashAddress = address
             saveStash()

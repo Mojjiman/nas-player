@@ -94,10 +94,20 @@ struct Backup: Codable, Equatable {
         self.tags = tags
         self.history = history
         self.nas = nas
-        self.stashAddress = stashAddress
+        self.stashAddress = Self.withoutSecrets(stashAddress)
         self.folderChoices = folderChoices
         self.folderPhotos = folderPhotos
         self.settings = settings
+    }
+
+    /// An address may carry a password or a key.
+    static func withoutSecrets(_ address: String) -> String {
+        guard var parts = URLComponents(string: address), parts.host != nil else { return address }
+        parts.user = nil
+        parts.password = nil
+        parts.query = nil
+        parts.fragment = nil
+        return parts.string ?? ""
     }
 
     init(_ data: Data) throws {
@@ -137,9 +147,69 @@ struct BackupName: Equatable {
     }
 
     var file: String { "cue-\(day)-\(install).json" }
+    /// See `BackupPlace.save`. One for each installation, and not in any list of backups.
+    var spare: String { "cue-spare-\(install).json" }
 
     static func newestFirst(_ files: [String]) -> [BackupName] {
         files.compactMap { BackupName(file: $0) }.sorted { ($0.day, $0.install) > ($1.day, $1.install) }
+    }
+}
+
+/// A folder that keeps the backups. Its calls wait: not for the main thread.
+protocol BackupPlace {
+    /// Tells it apart from other places.
+    var key: String { get }
+    /// For the user.
+    var name: String { get }
+    /// Whether a file is replaced in one step, or is empty first and then filled.
+    var replacesAtOnce: Bool { get }
+    /// The names of the files.
+    func names() throws -> [String]
+    func read(_ name: String) throws -> Data
+    /// Replaces a file of that name.
+    func write(_ data: Data, as name: String) throws
+    func close()
+}
+
+extension BackupPlace {
+    /// Whenever this is interrupted, one of the two files is whole. The spare has to come first: as long as it is
+    /// not complete, the file of the day must stay as it is.
+    func save(_ data: Data, as name: BackupName) throws {
+        if !replacesAtOnce { try write(data, as: name.spare) }
+        try write(data, as: name.file)
+    }
+
+    /// The backup of that name, or the spare when writing it was interrupted.
+    func backup(_ name: BackupName) throws -> Backup {
+        do {
+            return try Backup(try read(name.file))
+        } catch let cutOff as DecodingError {
+            guard let spare = try? Backup(try read(name.spare)) else { throw cutOff }
+            return spare
+        }
+    }
+
+    /// The newest backup of other installations. One that cannot be understood is skipped; fails only when the
+    /// place itself does.
+    func newest(notFrom install: String) throws -> (backup: Backup?, skipped: [String]) {
+        var newest: Backup?
+        var day: String?
+        var skipped: [String] = []
+        for name in BackupName.newestFirst(try names()) where name.install != install {
+            // Several can be from the same day; only their content tells the time.
+            if let day, name.day != day { break }
+            do {
+                let found = try backup(name)
+                guard !found.isEmpty else { continue }
+                day = name.day
+                if found.madeAt > newest?.madeAt ?? .distantPast { newest = found }
+            } catch is DecodingError {
+                skipped.append(name.file)
+            } catch is Backup.TooNew {
+                skipped.append(name.file)
+            }
+        }
+        return (newest, skipped)
     }
 }
 

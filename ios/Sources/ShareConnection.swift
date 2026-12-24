@@ -22,9 +22,13 @@ final class ShareConnection {
     }
 
     private let access: ShareAccess
+    private let timeout: TimeInterval
     private var context: OpaquePointer?
 
-    init(_ access: ShareAccess) { self.access = access }
+    init(_ access: ShareAccess, timeout: TimeInterval = AppConfig.shareTimeout) {
+        self.access = access
+        self.timeout = timeout
+    }
 
     deinit { close() }
 
@@ -103,7 +107,7 @@ final class ShareConnection {
     /// 0 or an error. Gives up when nothing at all has arrived for a while: a connection that died says nothing.
     private func wait(for answer: Answer, _ context: OpaquePointer) -> Int32 {
         func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
-        var deadline = now() + AppConfig.shareTimeout
+        var deadline = now() + timeout
         while !answer.isThere {
             let left = Int32((deadline - now()) * 1000)
             guard left > 0 else { return -ETIMEDOUT }
@@ -131,7 +135,7 @@ final class ShareConnection {
             for entry in polled where entry.revents != 0 {
                 guard smb2_service_fd(context, entry.fd, Int32(entry.revents)) >= 0 else { return -EIO }
             }
-            deadline = now() + AppConfig.shareTimeout
+            deadline = now() + timeout
         }
         return 0
     }

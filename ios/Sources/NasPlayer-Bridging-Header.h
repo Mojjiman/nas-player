@@ -1,6 +1,7 @@
 // libsmb2 is a part of MobileVLCKit, which ships no headers for it. These are the few declarations needed
 // here, copied from include/smb2/libsmb2.h of libsmb2 6.1, the version in VLC 3.0.24 (contrib/src/smb2).
-// Compare them again when MobileVLCKit changes.
+// Compare them again when MobileVLCKit changes; the build stops until the next line names the new version.
+// Checked against MobileVLCKit 3.7.5-a213fd11-6de05adc
 #include <stddef.h>
 #include <stdint.h>
 

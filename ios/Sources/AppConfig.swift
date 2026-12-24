@@ -4,6 +4,7 @@ enum AppConfig {
     static let keychainService = "local.nasplayer.secrets"
     static let maxLogLines = 500
     static let visibleLogLines = 200
+    static let logFileName = "log.txt"
     static let folderParseTimeoutMilliseconds: Int32 = 20_000
     /// VLC already leaves out pictures and subtitles; recorders also leave logs beside the videos.
     static let hiddenFileExtensions: Set<String> = ["log"]
@@ -235,6 +236,7 @@ enum AppConfig {
     static let backupFolderName = "Cue 백업"
     /// After the last change.
     static let backupDelay: TimeInterval = 5
+    static let backupTimeout: TimeInterval = 10
     /// The settings in UserDefaults that go into a backup.
     static let backupSettingKeys = [
         "playbackRate", "skipSeconds", "holdRate", "resumePlayback", "playsNext", "videoOrder", "hidesWatched",

@@ -21,7 +21,7 @@ struct BackupView: View {
             }
             Section {
                 if backups.hasFolder {
-                    LabeledContent("폴더", value: backups.folderName ?? "열 수 없음")
+                    LabeledContent("폴더", value: backups.folderName ?? "고른 폴더")
                     BackupStateRow(target: .folder)
                     Button("다른 폴더 고르기", systemImage: "folder") { isPicking = true }
                     Button("이 폴더에는 그만 백업", role: .destructive) { backups.forgetFolder() }
