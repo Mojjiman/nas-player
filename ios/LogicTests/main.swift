@@ -322,6 +322,18 @@ check(verdict(seconds: 60) { (true, 9_000, $0 % 2 == 0 ? .max : .min) } == .slow
 var sleeper = StallWatch()
 _ = sleeper.check(.init(at: 0, shouldPlay: true, timeMs: 9_000, readBytes: 5))
 check(sleeper.check(.init(at: 600, shouldPlay: true, timeMs: 9_000, readBytes: 5)) == .moving, "앱이 잠든 시간은 세지 않는다")
+func alarms(seconds: Int, _ sample: (Int) -> (isRunning: Bool, shown: Int32, played: Int32)) -> Int {
+    var watch = SilenceWatch()
+    return (0...seconds).filter {
+        let (isRunning, shown, played) = sample($0)
+        return watch.check(at: TimeInterval($0), isRunning: isRunning, shown: shown, played: played)
+    }.count
+}
+check(alarms(seconds: 60) { (true, Int32($0 * 30), Int32($0 * 47)) } == 0, "소리가 나오는 동안")
+check(alarms(seconds: 60) { (true, Int32($0 * 30), Int32(min($0, 9) * 47)) } == 1, "그림만 가면 한 번 알린다")
+check(alarms(seconds: 60) { (true, Int32($0 * 30), 0) } == 0, "소리 없는 영상")
+check(alarms(seconds: 60) { ($0 < 9, Int32(min($0, 9) * 30), Int32(min($0, 9) * 47)) } == 0, "일시정지는 침묵이 아니다")
+check(alarms(seconds: 60) { (true, Int32(min($0, 9) * 30), Int32(min($0, 9) * 47)) } == 0, "그림도 멈췄으면 다른 문제")
 check(StallWatch.brokeOff(atShare: 0.4, lengthMs: 3_600_000), "한가운데서 끝나면 끊긴 것")
 check(!StallWatch.brokeOff(atShare: 0.99, lengthMs: 36_000_000) && !StallWatch.brokeOff(atShare: 0.8, lengthMs: 20_000)
     && !StallWatch.brokeOff(atShare: 0, lengthMs: 3_600_000), "진짜 끝과 시작 전")

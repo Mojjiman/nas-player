@@ -45,3 +45,25 @@ struct StallWatch {
         share > 0 && share < AppConfig.finishedShare && (1 - share) * Double(lengthMs) > AppConfig.brokenOffMs
     }
 }
+
+/// Notices sound that iOS has stopped without VLC knowing. The pictures go on alone for a while, but the next jump
+/// waits for the sound without end.
+struct SilenceWatch {
+    private var shown: Int32 = 0
+    private var played: Int32 = 0
+    private var silentSince: TimeInterval = 0
+    /// Sound was heard since the last alarm. A video without sound, or with a long gap in it, gives one at most.
+    private var isArmed = false
+
+    /// `shown` and `played` are VLC's counts of pictures and pieces of sound.
+    mutating func check(at now: TimeInterval, isRunning: Bool, shown: Int32, played: Int32) -> Bool {
+        let hasSound = played != self.played
+        if hasSound { isArmed = true }
+        if hasSound || !isRunning || shown == self.shown { silentSince = now }
+        self.shown = shown
+        self.played = played
+        guard isArmed, now - silentSince >= AppConfig.silenceTime else { return false }
+        isArmed = false
+        return true
+    }
+}

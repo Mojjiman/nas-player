@@ -70,6 +70,9 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     /// Whether the user wants the video to run.
     private var shouldPlay = true
     private var watch = StallWatch()
+    private var silence = SilenceWatch()
+    /// The sound is being started again.
+    private var isReviving = false
     private var retries = 0
     private var secondsMoving = 0
     private var retryTask: Task<Void, Never>?
@@ -259,6 +262,8 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         shouldPlay = true
         isStale = false
         watch.reset()
+        silence = SilenceWatch()
+        isReviving = false
         isStarved = false
         lastRead = nil
         held = nil
@@ -470,6 +475,34 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             if secondsMoving >= AppConfig.stallForgivenAfter { retries = 0 }
         case .idle:
             setStarved(false)
+        }
+    }
+
+    private func watchForSilence(shown: Int32, played: Int32) {
+        let isRunning = shouldPlay && retryTask == nil && held == nil && pendingSeek == nil && !isReviving
+            && player.isPlaying && !isStarved
+        guard silence.check(
+            at: ProcessInfo.processInfo.systemUptime, isRunning: isRunning, shown: shown, played: played) else { return }
+        AppLog.shared.add("그림만 가고 소리가 멈춤: \(positionMs / 1000)초, 소리 \(SoundWatch.route)")
+        reviveSound()
+    }
+
+    /// VLC starts its sound anew after a pause.
+    private func reviveSound() {
+        isReviving = true
+        SoundWatch.releaseWaitingPlayers()
+        let stuck = player
+        stuck.pause()
+        Task { @MainActor [weak self] in
+            let start = Date()
+            // VLC drops a pause that is followed by a play too soon.
+            while stuck.isPlaying, Date().timeIntervalSince(start) < AppConfig.revivePatience {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard let self, self.player === stuck, self.isReviving else { return }
+            self.isReviving = false
+            guard self.shouldPlay, self.held == nil, self.away == nil else { return }
+            if stuck.isPlaying { self.recover("소리가 멈춤") } else { stuck.play() }
         }
     }
 
@@ -688,6 +721,7 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         stats = next
         updateTracks()
         watchForStall(readBytes: counters.readBytes)
+        watchForSilence(shown: counters.displayedPictures, played: counters.playedAudioBuffers)
     }
 
     private static func aspect(of track: [String: Any], width: Int, height: Int) -> CGFloat {

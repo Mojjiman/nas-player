@@ -24,6 +24,10 @@ enum AppConfig {
     /// VLC pauses a moment after it was asked to; only then the sound can be turned off.
     static let soundOffDelay: TimeInterval = 0.5
     static let stallOpenTime: TimeInterval = 15
+    /// The pictures go on but no sound has been played for this long.
+    static let silenceTime: TimeInterval = 3
+    /// How long VLC may take to pause before its sound is started again.
+    static let revivePatience: TimeInterval = 2
     static let stallSampleGap: TimeInterval = 4
     /// From here on the waiting is shown, and everything else that reads from the NAS gives way.
     static let stallShownAfter: TimeInterval = 2

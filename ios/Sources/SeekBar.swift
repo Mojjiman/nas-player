@@ -68,9 +68,8 @@ struct SeekBar: View {
         .accessibilityRepresentation {
             Slider(value: Binding(get: { lengthMs > 0 ? min(ms, lengthMs) : 0 }, set: step), in: 0...max(1, lengthMs))
                 .accessibilityLabel("재생 위치")
+                .accessibilityValue(Clock.text(Int32(ms)))
         }
-        // Out here: on the slider it was not used, and the milliseconds were read out.
-        .accessibilityValue(Clock.text(Int32(ms)))
     }
 
     /// A slider would go a tenth of the video at a time, far too much for hours of it.
