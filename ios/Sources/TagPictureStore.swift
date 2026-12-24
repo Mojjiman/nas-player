@@ -22,24 +22,13 @@ final class TagPictureStore: ObservableObject {
         return picture
     }
 
-    /// Keeps what the player shows right now.
-    func takeSnapshot(for id: UUID, from model: PlayerModel) async {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
-        // Without one the lists take a frame from the file later.
-        guard await model.saveSnapshot(to: file) else { return AppLog.shared.add("태그 그림: 지금은 화면을 저장할 수 없음") }
-        let path = file.path
-        let full = await Task.detached { UIImage(contentsOfFile: path) }.value
-        if let picture = await full?.shrunk(toWidth: AppConfig.tagPictureWidth) {
-            store(picture, id)
-            round += 1
-        } else {
-            AppLog.shared.add("태그 그림을 풀지 못했습니다.")
+    /// Keeps what was on the screen. Without a picture the lists take a frame from the file later.
+    func keep(_ whole: UIImage?, for id: UUID) async {
+        guard let picture = await whole?.shrunk(toWidth: AppConfig.tagPictureWidth) else {
+            return AppLog.shared.add("태그 그림: 지금은 화면을 저장할 수 없음")
         }
-        do {
-            try FileManager.default.removeItem(at: file)
-        } catch {
-            AppLog.shared.add("임시 그림을 지우지 못했습니다: \(error.localizedDescription)")
-        }
+        store(picture, id)
+        round += 1
     }
 
     /// For tags without a picture: takes the frame from the video, in turn with the thumbnails.

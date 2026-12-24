@@ -178,6 +178,51 @@ enum TransportStream {
         return .needsMore(from: unitStart ?? from)
     }
 
+    struct Picture {
+        /// Of its first packet, in the bytes searched.
+        let start: Int
+        let pts: Int64
+        let isKey: Bool
+        var data: [UInt8]
+    }
+
+    /// Every whole picture from `from` on, and where the one begins that is cut off at the end of the bytes.
+    static func pictures(
+        in bytes: [UInt8], from: Int, of program: Program, isAtEnd: Bool = false
+    ) -> (pictures: [Picture], rest: Int) {
+        var found: [Picture] = []
+        var unitStart: Int?
+        var parts: [Range<Int>] = []
+
+        func finish() {
+            guard let start = unitStart else { return }
+            let unit = join(bytes, parts)
+            guard let header = readHeader(of: unit) else { return }
+            let data = Array(unit[header.length...])
+            if let pts = header.pts {
+                found.append(Picture(
+                    start: start, pts: pts, isKey: ElementaryStream.isKeyFrame(data, program.codec), data: data))
+            } else if !found.isEmpty {
+                // Without a time of its own it is the rest of the one before.
+                found[found.count - 1].data += data
+            }
+        }
+
+        forEachPacket(bytes, from: from) { place, packet in
+            guard packet.pid == program.videoPID else { return true }
+            if packet.isUnitStart {
+                finish()
+                unitStart = place
+                parts = []
+            }
+            if unitStart != nil { parts.append(packet.payload) }
+            return true
+        }
+        guard isAtEnd else { return (found, unitStart ?? from) }
+        finish()
+        return (found, bytes.count)
+    }
+
     /// Where VLC starts to count: the first clock in the stream, or the first picture if there is none.
     static func beginning(of bytes: [UInt8], _ program: Program) -> Int64? {
         var clock: Int64?
@@ -236,11 +281,16 @@ struct StreamClock {
     /// The counter has 33 bits and starts again after about 26.5 hours, often in the middle of a recording.
     private static let round: Int64 = 1 << 33
 
-    func ms(_ pts: Int64) -> Int32 {
+    func ms(_ pts: Int64) -> Int32 { Self.ms(ofTicks: ticks(pts)) }
+
+    /// Below zero before the beginning.
+    func ticks(_ pts: Int64) -> Int64 {
         let ticks = (pts - beginning + Self.round) % Self.round
         // A little before the beginning, not a day after it.
-        return ticks > Self.round / 2 ? 0 : Int32(ticks / 90)
+        return ticks > Self.round / 2 ? ticks - Self.round : ticks
     }
+
+    static func ms(ofTicks ticks: Int64) -> Int32 { Int32(max(0, ticks) / 90) }
 }
 
 /// H.264 and HEVC as they are inside of a transport stream: units behind start codes.

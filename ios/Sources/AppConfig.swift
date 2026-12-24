@@ -66,7 +66,13 @@ enum AppConfig {
     /// VLC reports times a little apart, so a jump to a tag can seem to stop just before it.
     static let tagReachedMs: Int32 = 1500
     static let tagBackMs: Int32 = 3000
-    static let tagToastTime: TimeInterval = 4
+    static let tagToastTime: TimeInterval = 5
+    /// Further away from a repeated stretch than this the user has gone somewhere else.
+    static let repeatEarlyMs: Int32 = 20_000
+    static let repeatLateMs: Int32 = 5_000
+    /// So long the exact place of a tag is looked for; after that its time has to do.
+    static let tagKeyPatience: TimeInterval = 1.5
+    static let tagJumpNoteTime: TimeInterval = 1.5
     static let tagUndoTime: TimeInterval = 5
     static let commonTagNames = 8
     static let tagCardWidth: CGFloat = 200
@@ -169,6 +175,27 @@ enum AppConfig {
     /// This far off, the times in the stream do not run through and are of no use.
     static let scrubLostMs: Int32 = 30_000
 
+    /// Stepping through single pictures: at least so much of the recording is read before and behind the place.
+    static let stepReachMs: Int32 = 2000
+    static let stepLeastMs: Int32 = 1000
+    static let stepFarthestMs: Int32 = 15_000
+    static let stepTries = 6
+    /// Pictures this close to the last one read may lack a neighbour that comes later in the file: half a second.
+    static let stepSettleTicks: Int64 = 45_000
+    static let stepReadLimit = 33_554_432
+    /// Unpacked pictures kept around the one shown.
+    static let stepMemory = 100_663_296
+    static let stepPictures = 4...24
+    static let stepBehind = 2
+    /// Taps that came faster than the pictures.
+    static let stepBacklog = 4
+    /// Pictures looked at when some cannot be decoded.
+    static let stepSkips = 5
+    /// How much one second counts against a difference in the picture (0...255).
+    static let stepTimeWeight = 0.5
+    /// After stepping further than this, playing goes on from the picture shown and not from where it stopped.
+    static let stepAwayMs: Int32 = 1000
+
     static let previewWidth: CGFloat = 224
     static let previewCachingMilliseconds = 150
     static let previewCheckInterval: TimeInterval = 0.1
@@ -210,6 +237,15 @@ enum AppConfig {
     /// Stopping in the last part counts as having seen the video.
     static let finishedShare = 0.97
     static let homeRowLimit = 12
+    /// Recordings from the last days are new until they are opened.
+    static let newVideoDays = 14
+    static let newVideosKept = 60
+    static let newVideosFileName = "new-videos.json"
+    static let newVideosFreshTime: TimeInterval = 600
+    /// Subfolders looked into, over all folders.
+    static let newVideoFolders = 60
+    /// Behind every picture in the queue.
+    static let newVideosOrder = 10_000
 
     /// The poster beside a recording ("X.ts" has "X.jpg") is three scenes on top of each other. A card shows
     /// the middle one large and the others beside it. The cuts stay a little inside the scenes, because

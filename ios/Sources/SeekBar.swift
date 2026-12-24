@@ -39,10 +39,18 @@ struct SeekBar: View {
             .frame(height: height)
             .overlay {
                 ForEach(marks) { tag in
+                    let begin = width * min(1, Double(tag.ms) / max(1, lengthMs))
+                    if let end = tag.endMs {
+                        let stretch = max(4, width * min(1, Double(end) / max(1, lengthMs)) - begin)
+                        Capsule()
+                            .fill(TagStyle.accent.opacity(0.6))
+                            .frame(width: stretch, height: 3)
+                            .position(x: begin + stretch / 2, y: -6)
+                    }
                     Capsule()
                         .fill(TagStyle.accent)
                         .frame(width: 4, height: 6)
-                        .position(x: width * min(1, Double(tag.ms) / max(1, lengthMs)), y: -6)
+                        .position(x: begin, y: -6)
                 }
                 .opacity(lengthMs > 0 ? 1 : 0)
             }

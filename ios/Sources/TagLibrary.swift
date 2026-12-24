@@ -25,6 +25,8 @@ struct TimeTag: Codable, Identifiable, Equatable {
     var name: String
     /// Missing in tags from before 0.3.0.
     var createdAt: Date?
+    /// Only for a stretch of the video. Missing for a single moment and in tags from before 0.8.0.
+    var endMs: Int32?
 }
 
 struct TaggedVideo: Codable, Identifiable, Equatable {
@@ -78,6 +80,18 @@ struct TagLibrary: Codable, Equatable {
                 videos[v].tags[t].name = name.trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
+    }
+
+    /// Makes the tag a stretch that ends there, or a single moment again. Returns whether that is possible.
+    @discardableResult
+    mutating func setEnd(_ tagID: UUID, toMs endMs: Int32?) -> Bool {
+        for v in videos.indices {
+            guard let t = videos[v].tags.firstIndex(where: { $0.id == tagID }) else { continue }
+            if let endMs, !videos[v].tags[t].canEnd(atMs: endMs) { return false }
+            videos[v].tags[t].endMs = endMs
+            return true
+        }
+        return false
     }
 
     mutating func remove(_ tagID: UUID) {

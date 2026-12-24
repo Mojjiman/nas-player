@@ -11,6 +11,7 @@ struct NasPlayerApp: App {
     @StateObject private var thumbnails = ThumbnailStore()
     @StateObject private var folderChoices = FolderChoiceStore()
     @StateObject private var tagPictures = TagPictureStore()
+    @StateObject private var newVideos = NewVideoStore()
 
     init() {
         VLCLibrary.shared().loggers = [VLCLogBridge()]
@@ -26,6 +27,7 @@ struct NasPlayerApp: App {
                 .environmentObject(thumbnails)
                 .environmentObject(folderChoices)
                 .environmentObject(tagPictures)
+                .environmentObject(newVideos)
         }
     }
 }

@@ -28,6 +28,8 @@ enum LoadState: Equatable {
 
 /// Lists an SMB folder with VLC's own SMB client, so browsing and playback use the same connection code.
 final class FolderLoader: NSObject, ObservableObject, VLCMediaDelegate {
+    /// Only failures go into the log: many folders read in a row would push out everything else.
+    var isQuiet = false
     @Published private(set) var entries: [FolderEntry] = []
     @Published private(set) var state: LoadState = .idle
     private(set) var url: URL?
@@ -54,7 +56,7 @@ final class FolderLoader: NSObject, ObservableObject, VLCMediaDelegate {
         media.addOptions(options)
         media.delegate = self
         self.media = media
-        AppLog.shared.add("폴더 열기 \(url.absoluteString)")
+        if !isQuiet { AppLog.shared.add("폴더 열기 \(url.absoluteString)") }
         let network = VLCMediaParsingOptions(rawValue: 1)  // VLCMediaParseNetwork
         let result = media.parse(options: network, timeout: AppConfig.folderParseTimeoutMilliseconds)
         if result != 0 { fail("폴더 읽기를 시작하지 못했습니다 (\(result))") }
@@ -87,7 +89,7 @@ final class FolderLoader: NSObject, ObservableObject, VLCMediaDelegate {
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
         state = .loaded
-        AppLog.shared.add("폴더 항목 \(entries.count)개")
+        if !isQuiet { AppLog.shared.add("폴더 항목 \(entries.count)개") }
         reportFinished()
     }
 

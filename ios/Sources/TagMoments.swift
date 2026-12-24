@@ -98,6 +98,46 @@ extension TagLibrary {
     }
 }
 
+extension TimeTag {
+    /// Shorter than this it would only be a moment.
+    func canEnd(atMs end: Int32) -> Bool { end >= ms + TagLibrary.sameMomentMs }
+
+    var timeText: String { endMs.map { Clock.text(ms) + "–" + Clock.text($0) } ?? Clock.text(ms) }
+}
+
+/// Plays one stretch of a video again and again, until the user goes somewhere else.
+struct RangeRepeat: Equatable {
+    enum Verdict { case inside, over, left }
+
+    let tagID: UUID
+    let startMs: Int32
+    let endMs: Int32
+
+    /// nil for a single moment.
+    init?(_ tag: TimeTag) {
+        guard let end = tag.endMs else { return nil }
+        tagID = tag.id
+        startMs = tag.ms
+        endMs = end
+    }
+
+    func verdict(at ms: Int32) -> Verdict {
+        // Jumps land on key frames, which can be well before the start.
+        if ms < startMs - AppConfig.repeatEarlyMs || ms > endMs + AppConfig.repeatLateMs { return .left }
+        return ms >= endMs ? .over : .inside
+    }
+}
+
+enum Clock {
+    static func text(_ ms: Int32) -> String {
+        let total = Int(max(0, ms)) / 1000
+        return String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
+    }
+
+    /// For single pictures.
+    static func exactText(_ ms: Int32) -> String { text(ms) + String(format: ".%02d", Int(max(0, ms)) % 1000 / 10) }
+}
+
 /// The tags of one video, in the order of their times.
 extension [TimeTag] {
     /// The moment being watched: the last tag that was passed.

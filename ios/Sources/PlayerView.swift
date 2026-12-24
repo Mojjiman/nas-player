@@ -77,6 +77,22 @@ struct PlayerView: View {
     /// The tag just made, while its note is shown.
     @State private var savedTag: TagMoment?
     @State private var savedCount = 0
+    /// The tag whose stretch is still without an end.
+    @State private var openRange: UUID?
+    @State private var repeated: RangeRepeat?
+    /// The key frame before the stretch, once it is found. nil until then.
+    @State private var repeatPlace: SeekPlace?
+    /// The way to a tag, from the tap until the next jump.
+    private struct Goal: Equatable {
+        let ms: Int32
+        /// `jumps` of the player for which this holds.
+        let jump: Int
+        var isOnTheWay = true
+    }
+
+    @State private var goal: Goal?
+    /// Where a tag button has just gone, while that is shown.
+    @State private var jumpedTag: TimeTag?
     /// Starts by itself in a moment.
     @State private var upNext: PlayItem?
     /// What became of saving the scene, while that is shown.
@@ -102,6 +118,16 @@ struct PlayerView: View {
             video.tags.map { TagMoment(tag: $0, video: video) }
         } ?? []
     }
+    /// Of the picture on the screen, which can be one the user stepped to.
+    private var shownMs: Int32 { reader.step?.ms ?? model.positionMs }
+    /// Where the user is among the tags: a jump to a tag ends on the key frame before it.
+    private var tagMs: Int32 {
+        guard let goal, goal.jump == model.jumps else { return shownMs }
+        let isBefore = shownMs < goal.ms && shownMs >= goal.ms - AppConfig.repeatEarlyMs
+        return goal.isOnTheWay || isBefore ? goal.ms : shownMs
+    }
+    private var showsSteps: Bool { reader.canStep && model.isSettled && !model.isPlaying && !isAway }
+    private var showsTagNote: Bool { savedTag != nil || (showControls && (openRange != nil || repeated != nil)) }
     private var pictureFrame: PictureFrame { PictureFrame(screen: screen, aspect: model.pictureAspect) }
 
     /// Letting go now changes nothing.
@@ -126,6 +152,7 @@ struct PlayerView: View {
     /// While true the controls stay on the screen.
     private var holdsControls: Bool {
         scrubbing != nil || showMenu || panel != nil || editing.renaming != nil || model.hasEnded || model.hasFailed
+            || reader.step != nil
     }
 
     /// Everything on the screen, with what belongs to the tags.
@@ -140,7 +167,11 @@ struct PlayerView: View {
             Color.black.ignoresSafeArea()
             ZStack {
                 VideoSurface(view: model.surface)
-                if scrubbing != nil, reader.isUsable, let picture = reader.picture { scrubPicture(picture.image) }
+                if scrubbing != nil {
+                    if reader.isUsable, let picture = reader.picture { scrubPicture(picture.image) }
+                } else if let step = reader.step {
+                    scrubPicture(step.image)
+                }
                 // Darker with every point the finger goes up.
                 Color.black
                     .opacity(isCancelling ? 0.6 : 0.35 * pull.share)
@@ -168,7 +199,7 @@ struct PlayerView: View {
                 }
             }
             .padding(Self.margin)
-            savedNote
+            tagNote
         }
         .tagEditing($editing)
         // Turned upright the panel would cover the picture; a sheet leaves it free.
@@ -187,6 +218,8 @@ struct PlayerView: View {
     private var stage: some View {
         layers
             .animation(.snappy, value: savedTag)
+            .animation(.snappy, value: openRange)
+            .animation(.snappy, value: repeated)
             .task(id: savedTag) {
                 guard savedTag != nil else { return }
                 try? await Task.sleep(for: .seconds(AppConfig.tagToastTime))
@@ -211,15 +244,34 @@ struct PlayerView: View {
                 try? await Task.sleep(for: .seconds(AppConfig.sceneNoteTime))
                 if !Task.isCancelled { sceneNote = nil }
             }
-            .onChange(of: model.hasEnded) { _, hasEnded in if hasEnded { findNext() } }
+            .onChange(of: model.hasEnded) { _, hasEnded in
+                guard hasEnded else { return }
+                if repeated == nil { findNext() } else { playAgain() }
+            }
             .onChange(of: isOccupied) { _, isOccupied in if isOccupied { upNext = nil } }
             .onChange(of: fetchesPictures) { _, fetches in thumbnails.isPaused = !fetches }
             .sensoryFeedback(.impact, trigger: isHurrying) { _, isHurrying in isHurrying }
             .sensoryFeedback(.impact, trigger: isCancelling)
     }
 
-    var body: some View {
+    /// The stage with stepping and repeating.
+    private var show: some View {
         stage
+            .onChange(of: model.isPlaying) { _, isPlaying in if isPlaying { reader.endSteps() } }
+            .onChange(of: model.jumps) { reader.endSteps() }
+            .onChange(of: model.positionMs) { watchRepeat() }
+            .onChange(of: model.isSettled) { findRepeatPlace() }
+            .onChange(of: tags) { tagsChanged() }
+            .animation(.snappy, value: jumpedTag)
+            .task(id: jumpedTag) {
+                guard jumpedTag != nil else { return }
+                try? await Task.sleep(for: .seconds(AppConfig.tagJumpNoteTime))
+                if !Task.isCancelled { jumpedTag = nil }
+            }
+    }
+
+    var body: some View {
+        show
             .foregroundStyle(.white)
             .tint(.white)
             .preferredColorScheme(.dark)
@@ -301,8 +353,8 @@ struct PlayerView: View {
 
     private var tagPanel: some View {
         TagPanel(
-            moments: moments, item: item, positionMs: model.positionMs, seek: { model.seek(toMs: $0) },
-            close: closePanel)
+            moments: moments, item: item, positionMs: tagMs, repeatedID: repeated?.tagID, seek: go,
+            repeats: toggleRepeat, close: closePanel)
     }
 
     @ViewBuilder private func list(_ panel: Panel) -> some View {
@@ -340,9 +392,11 @@ struct PlayerView: View {
     private func saveScene() {
         guard !isSavingScene else { return }
         isSavingScene = true
-        let visible = pictureFrame.visible(zoom), aspect = model.pictureAspect
+        let visible = pictureFrame.visible(zoom), aspect = model.pictureAspect, step = reader.step
         Task {
-            sceneNote = await SceneSaver.save(from: model, visible: visible, aspect: aspect)
+            // First the picture: the question about the permission would let the video run on.
+            let whole: UIImage? = if let step { step.image } else { await model.picture() }
+            sceneNote = await SceneSaver.save(whole, visible: visible, aspect: aspect)
             isSavingScene = false
         }
     }
@@ -352,30 +406,162 @@ struct PlayerView: View {
     private func closePanel() { withAnimation(.snappy) { panel = nil } }
 
     private func addTag() {
+        let step = reader.step
         let added = store.change {
-            $0.add(ms: model.positionMs, to: item.source, title: item.title, lengthMs: model.lengthMs)
+            $0.add(ms: shownMs, to: item.source, title: item.title, lengthMs: model.lengthMs)
         }
-        savedCount += 1
-        savedTag = moments.first { $0.id == added.tag.id }
-        if added.isNew { Task { await tagPictures.takeSnapshot(for: added.tag.id, from: model) } }
+        showSaved(added.tag.id)
+        guard added.isNew else { return }
+        Task {
+            let whole: UIImage? = if let step { step.image } else { await model.picture(width: AppConfig.tagPictureWidth) }
+            await tagPictures.keep(whole, for: added.tag.id)
+        }
     }
 
-    @ViewBuilder private var savedNote: some View {
-        if let savedTag {
+    private func showSaved(_ id: UUID) {
+        savedCount += 1
+        savedTag = moments.first { $0.id == id }
+    }
+
+    private func endRange(_ id: UUID) {
+        guard store.change({ $0.setEnd(id, toMs: shownMs) }) else { return }
+        openRange = nil
+        showSaved(id)
+    }
+
+    private func jump(to tag: TimeTag) {
+        go(toMs: tag.ms)
+        jumpedTag = tag
+    }
+
+    /// By its time alone a jump in a recording can end up seconds behind the tag. So the key frame before it is
+    /// looked for first.
+    private func go(toMs ms: Int32) {
+        let wish = Goal(ms: ms, jump: model.jumps)
+        goal = wish
+        func leave(_ place: SeekPlace?) {
+            // Meanwhile the user may have gone somewhere else.
+            guard goal == wish, wish.jump == model.jumps, scrubbing == nil else { return }
+            model.seek(toMs: place?.ms ?? ms, position: place?.position)
+            goal = Goal(ms: ms, jump: model.jumps, isOnTheWay: false)
+        }
+        reader.findKey(beforeMs: ms, map: model.seekMap, found: leave)
+        guard goal == wish else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(AppConfig.tagKeyPatience))
+            leave(nil)
+        }
+    }
+
+    // MARK: Repeating
+
+    private func toggleRepeat(_ tag: TimeTag) {
+        guard repeated?.tagID != tag.id, let range = RangeRepeat(tag) else { return repeated = nil }
+        repeated = range
+        repeatPlace = nil
+        findRepeatPlace()
+        if !model.isPlaying {
+            reader.endSteps()
+            model.togglePlay()
+        }
+        go(toMs: range.startMs)
+    }
+
+    /// By its time alone a jump in a recording can miss the first seconds of the stretch.
+    private func findRepeatPlace() {
+        guard let repeated, repeatPlace == nil, model.isSettled else { return }
+        reader.findKey(beforeMs: repeated.startMs, map: model.seekMap) { place in
+            if self.repeated == repeated { repeatPlace = place }
+        }
+    }
+
+    private func watchRepeat() {
+        let isOnTheWay = goal.map { $0.isOnTheWay && $0.jump == model.jumps } ?? false
+        guard let repeated, scrubbing == nil, model.isAtUserPosition, !isOnTheWay else { return }
+        switch repeated.verdict(at: model.positionMs) {
+        case .inside: break
+        case .over: if model.isPlaying { playAgain() }
+        case .left: self.repeated = nil
+        }
+    }
+
+    private func playAgain() {
+        guard let repeated else { return }
+        model.seek(toMs: repeatPlace?.ms ?? repeated.startMs, position: repeatPlace?.position)
+    }
+
+    /// The tags in use here may have been changed or deleted in the list.
+    private func tagsChanged() {
+        if let openRange, !tags.contains(where: { $0.id == openRange && $0.endMs == nil }) { self.openRange = nil }
+        if let repeated { self.repeated = tags.first { $0.id == repeated.tagID }.flatMap(RangeRepeat.init) }
+    }
+
+    // MARK: Single pictures
+
+    private func step(_ count: Int) {
+        reader.step(by: count, fromMs: model.positionMs, map: model.seekMap) {
+            await model.picture(width: CGFloat(PictureMatch.width))
+        }
+    }
+
+    private func togglePlay() {
+        if let step = reader.step, abs(step.ms - model.positionMs) > AppConfig.stepAwayMs {
+            model.seek(toMs: step.key.ms, position: step.key.position)
+        }
+        reader.endSteps()
+        model.togglePlay()
+    }
+
+    @ViewBuilder private var tagNote: some View {
+        if showsTagNote {
             VStack {
-                GlassToast(text: "\(Clock.text(savedTag.tag.ms)) 저장됨", action: "이름 붙이기") {
-                    // Only one sheet at a time.
-                    if !isLandscape { panel = nil }
-                    editing.renaming = savedTag
-                    self.savedTag = nil
-                } picture: {
-                    SavedPicture(moment: savedTag, item: item).id(savedTag.id)
+                if let savedTag {
+                    savedNote(savedTag)
+                } else if let openRange, let tag = tags.first(where: { $0.id == openRange }) {
+                    GlassToast(
+                        text: "\(Clock.text(tag.ms))부터", action: "여기까지", isEnabled: tag.canEnd(atMs: shownMs),
+                        act: { endRange(openRange) }, second: ToastAction(title: "취소") { self.openRange = nil }
+                    ) {
+                        Image(systemName: "arrow.right.to.line").foregroundStyle(TagStyle.accent).accessibilityHidden(true)
+                    }
+                } else if let repeated {
+                    GlassToast(
+                        text: Clock.text(repeated.startMs) + "–" + Clock.text(repeated.endMs), action: "반복 끝내기",
+                        act: { self.repeated = nil }
+                    ) {
+                        Image(systemName: "repeat").foregroundStyle(TagStyle.accent).accessibilityHidden(true)
+                    }
                 }
                 Spacer()
             }
             // Below the top bar.
             .padding(.top, showControls ? 68 : 8)
             .transition(.sliding(from: .top, reduced: reducesMotion))
+        }
+    }
+
+    private func savedNote(_ saved: TagMoment) -> some View {
+        let tag = saved.tag
+        let second = tag.endMs == nil
+            ? ToastAction(title: "구간 시작") {
+                openRange = tag.id
+                savedTag = nil
+            }
+            : ToastAction(title: "반복") {
+                toggleRepeat(tag)
+                savedTag = nil
+            }
+        return GlassToast(
+            text: tag.timeText, action: "이름",
+            act: {
+                // Only one sheet at a time.
+                if !isLandscape { panel = nil }
+                editing.renaming = saved
+                savedTag = nil
+            },
+            second: second
+        ) {
+            SavedPicture(moment: saved, item: item).id(saved.id)
         }
     }
 
@@ -399,6 +585,7 @@ struct PlayerView: View {
         thumbnails.isPaused = true
         model.otherReaders = { [weak preview] in preview?.summary ?? "" }
         reader.use(item)
+        repeated = item.repeats
         model.start(known, fromMs: startMs, rate: playback.rate)
         scheduleHide()
     }
@@ -657,6 +844,14 @@ struct PlayerView: View {
                 .padding(.horizontal, 48)
                 .accessibilityLabel("\(skips.seconds)초 \(skips.isForward ? "앞으로" : "뒤로")")
         }
+        if let jumpedTag, !showsTagNote, sceneNote == nil, brightness == nil {
+            Label(jumpedTag.name.isEmpty ? jumpedTag.timeText : jumpedTag.name, systemImage: "bookmark.fill")
+                .font(.subheadline.weight(.medium).monospacedDigit())
+                .lineLimit(1)
+                .touchNote()
+                .frame(maxHeight: .infinity, alignment: .top)
+                .padding(.top, showControls ? 68 : 16)
+        }
         if let sceneNote {
             Label(sceneNote.text, systemImage: sceneNote.symbol)
                 .font(.subheadline.weight(.medium))
@@ -770,13 +965,14 @@ struct PlayerView: View {
     }
 
     private var transport: some View {
-        HStack(spacing: 36) {
+        HStack(spacing: showsSteps ? 18 : 36) {
             Button { act { model.skip(seconds: -Int32(playback.skipSeconds)) } } label: {
                 Image(systemName: "gobackward.\(playback.skipSeconds)")
             }
             .buttonStyle(GlassCircleStyle(size: 56, font: .title2))
             .accessibilityLabel("\(playback.skipSeconds)초 뒤로")
-            Button { act { model.togglePlay() } } label: {
+            if showsSteps { stepButton(-1, "backward.frame.fill", "한 장 뒤로") }
+            Button { act(togglePlay) } label: {
                 if model.isWaiting {
                     ProgressView()
                 } else {
@@ -785,12 +981,22 @@ struct PlayerView: View {
             }
             .buttonStyle(GlassCircleStyle(size: 72, font: .largeTitle))
             .accessibilityLabel(model.isPlaying ? "일시정지" : "재생")
+            if showsSteps { stepButton(1, "forward.frame.fill", "한 장 앞으로") }
             Button { act { model.skip(seconds: Int32(playback.skipSeconds)) } } label: {
                 Image(systemName: "goforward.\(playback.skipSeconds)")
             }
             .buttonStyle(GlassCircleStyle(size: 56, font: .title2))
             .accessibilityLabel("\(playback.skipSeconds)초 앞으로")
         }
+    }
+
+    /// Goes on for as long as it is pressed.
+    private func stepButton(_ count: Int, _ symbol: String, _ label: String) -> some View {
+        Button { act { step(count) } } label: { Image(systemName: symbol) }
+            .buttonStyle(GlassCircleStyle(size: 48))
+            .buttonRepeatBehavior(.enabled)
+            .accessibilityLabel(label)
+            .transition(.opacity)
     }
 
     private var bottomBar: some View {
@@ -828,9 +1034,10 @@ struct PlayerView: View {
 
     /// The glass is slimmer than what can be touched.
     private var timeRow: some View {
-        let ms = isCancelling ? Double(dragFromMs) : scrubbing ?? Double(model.positionMs)
+        let ms = isCancelling ? Double(dragFromMs) : scrubbing ?? Double(shownMs)
+        let isExact = reader.step != nil && scrubbing == nil
         return HStack(spacing: 12) {
-            Text(Clock.text(Int32(ms)))
+            Text(isExact ? Clock.exactText(Int32(ms)) : Clock.text(Int32(ms)))
                 .fixedSize()
                 .contentTransition(.numericText())
                 .animation(reducesMotion ? nil : .smooth(duration: 0.35), value: isCancelling)
@@ -895,20 +1102,35 @@ struct PlayerView: View {
             .accessibilityLabel("이 폴더의 다른 영상")
     }
 
+    /// The list of tags between the ways to the one before and the one after.
     private var tagsButton: some View {
-        Button { act { toggle(.tags) } } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "bookmark.fill").foregroundStyle(TagStyle.accent)
-                Text("\(tags.count)").monospacedDigit()
+        HStack(spacing: 0) {
+            tagJump("backward.end.fill", "이전 태그", to: tags.previous(before: tagMs))
+            Button { act { toggle(.tags) } } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "bookmark.fill").foregroundStyle(TagStyle.accent)
+                    Text("\(tags.count)").monospacedDigit()
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 4)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
-            .font(.subheadline.weight(.semibold))
-            .padding(.horizontal, 14)
-            .frame(minWidth: 44, minHeight: 44)
-            .glassEffect(.regular.interactive(), in: .capsule)
-            .contentShape(.capsule)
+            .buttonStyle(.plain)
+            .accessibilityLabel("태그 \(tags.count)개 보기")
+            tagJump("forward.end.fill", "다음 태그", to: tags.next(after: tagMs))
+        }
+        .glassEffect(.regular.interactive(), in: .capsule)
+    }
+
+    private func tagJump(_ symbol: String, _ label: String, to tag: TimeTag?) -> some View {
+        Button { if let tag { act { jump(to: tag) } } } label: {
+            Image(systemName: symbol).font(.footnote).frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("태그 \(tags.count)개 보기")
+        .disabled(tag == nil)
+        .opacity(tag == nil ? 0.35 : 1)
+        .accessibilityLabel(label)
     }
 
     private func act(_ action: () -> Void) {
