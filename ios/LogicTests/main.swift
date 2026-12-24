@@ -459,11 +459,17 @@ for (name, codec, starts) in recordings {
     check(later.places.first.map { later.ticks(at: $0) } == strip.ticks(at: 25), "\(name): 앞 그림이 없는 것은 뺀다")
     check(later.places.last.map { later.ticks(at: $0) } == strip.ticks(at: 99) - 46_800, "\(name): 끝의 반 초는 뺀다")
 }
-let greys = [Int64(0), 3_600, 7_200].map { ($0, (0..<50).map { place in UInt8(place == Int($0 / 3_600) * 10 ? 200 : 40) }) }
-let shot = greys[1].1.map { $0 + 9 }
-check(PictureMatch.best(for: shot, at: 90_000, among: Dictionary(uniqueKeysWithValues: greys)) == 3_600, "같은 그림 찾기")
-let still = Dictionary(uniqueKeysWithValues: greys.map { ($0.0, greys[0].1) })
-check(PictureMatch.best(for: greys[0].1, at: 7_000, among: still) == 7_200, "모두 같으면 시간이 가까운 것")
+/// A dark picture with one bright spot.
+func grey(spot: Int) -> [UInt8] {
+    var picture = [UInt8](repeating: 40, count: 50)
+    picture[spot] = 200
+    return picture
+}
+let moving: [Int64: [UInt8]] = [0: grey(spot: 0), 3_600: grey(spot: 10), 7_200: grey(spot: 20)]
+let brighter: [UInt8] = grey(spot: 10).map { $0 + 9 }
+check(PictureMatch.best(for: brighter, at: 90_000, among: moving) == 3_600, "같은 그림 찾기")
+let still: [Int64: [UInt8]] = [0: grey(spot: 0), 3_600: grey(spot: 0), 7_200: grey(spot: 0)]
+check(PictureMatch.best(for: grey(spot: 0), at: 7_000, among: still) == 7_200, "모두 같으면 시간이 가까운 것")
 check(TransportStream.program(in: [UInt8](repeating: 0x47, count: 4_000)) == nil, "TS가 아닌 것")
 check(TransportStream.program(in: []) == nil, "빈 파일")
 // The same pictures in files that list their key frames. The list of the MP4 is at its end, its first picture
