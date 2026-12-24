@@ -149,10 +149,3 @@ struct MomentShelf: View {
         }
     }
 }
-
-enum Clock {
-    static func text(_ ms: Int32) -> String {
-        let total = Int(max(0, ms)) / 1000
-        return String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
-    }
-}

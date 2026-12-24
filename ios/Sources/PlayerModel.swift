@@ -52,6 +52,8 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     @Published private(set) var isWaiting = true
     @Published private(set) var hasEnded = false
     @Published private(set) var hasFailed = false
+    /// Grows with every jump.
+    @Published private(set) var jumps = 0
     @Published private(set) var rate = 1.0
     @Published private(set) var shape = PictureShape.original
     /// Shape of the file's picture, 0 while unknown.
@@ -555,6 +557,7 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     func seek(toMs target: Int32, position: Double? = nil) {
         let clamped = max(0, lengthMs > 0 ? min(target, lengthMs) : target)
         // The next attempt starts from there.
+        jumps += 1
         guard retryTask == nil else {
             positionMs = clamped
             return
@@ -606,9 +609,23 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         }
     }
 
-    /// Writes the picture on the screen to a PNG file. False when there is none, or when it could still
-    /// be from before a jump.
-    @MainActor func saveSnapshot(to file: URL, width: CGFloat = AppConfig.tagPictureWidth) async -> Bool {
+    /// The picture on the screen, without a width in the size of the file. nil when there is none, or when it
+    /// could still be from before a jump.
+    @MainActor func picture(width: CGFloat = 0) async -> UIImage? {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        guard await saveSnapshot(to: file, width: width) else { return nil }
+        defer { file.removeTemporary() }
+        do {
+            let data = try await Task.detached { try Data(contentsOf: file) }.value
+            if let picture = UIImage(data: data) { return picture }
+            AppLog.shared.add("화면 그림을 풀지 못했습니다.")
+        } catch {
+            AppLog.shared.add("화면 그림을 읽지 못했습니다: \(error.localizedDescription)")
+        }
+        return nil
+    }
+
+    @MainActor private func saveSnapshot(to file: URL, width: CGFloat) async -> Bool {
         guard isAtUserPosition, !isWaiting, !hasEnded, !hasFailed, pendingSeek == nil, player.hasVideoOut,
               Date().timeIntervalSince(soughtAt) > AppConfig.tagPictureSettleTime else { return false }
         let playing = player

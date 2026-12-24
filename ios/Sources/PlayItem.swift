@@ -16,6 +16,8 @@ struct PlayItem: Identifiable {
     /// Only Stash has one; files on the NAS can have pictures beside them, see `pictureURL(beside:suffix:)`.
     var coverURL: URL?
     var start: PlayStart = .resume
+    /// The stretch to play over and over.
+    var repeats: RangeRepeat?
     /// From an earlier viewing: lets files without a stated length jump right away.
     var knownLengthMs: Int32 = 0
 

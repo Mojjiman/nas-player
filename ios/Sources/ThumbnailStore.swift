@@ -296,7 +296,8 @@ final class ThumbnailStore: ObservableObject {
         return FolderPick(videoPath: newest.url.path, title: newest.name)
     }
 
-    private func list(_ folder: FolderEntry, _ options: [String: Any], _ order: Int) async -> [FolderEntry]? {
+    /// nil when it could not be read.
+    func list(_ folder: FolderEntry, _ options: [String: Any], _ order: Int) async -> [FolderEntry]? {
         guard await waitForTurn(.quick, order) else { return nil }
         defer { endTurn(.quick) }
         guard !Task.isCancelled else { return nil }
@@ -394,13 +395,7 @@ final class ThumbnailStore: ObservableObject {
         if !isDone { AppLog.shared.add("영상 옆 그림을 제때 받지 못했습니다: \(item.title)") }
         // VLC ends the same way for a missing picture; it just leaves no file.
         guard FileManager.default.fileExists(atPath: file.path) else { return nil }
-        defer {
-            do {
-                try FileManager.default.removeItem(at: file)
-            } catch {
-                AppLog.shared.add("임시 그림을 지우지 못했습니다: \(error.localizedDescription)")
-            }
-        }
+        defer { file.removeTemporary() }
         guard isDone else { return nil }
         do {
             if let picture = UIImage(data: try Data(contentsOf: file)) { return picture }

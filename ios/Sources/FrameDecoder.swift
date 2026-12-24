@@ -64,7 +64,7 @@ final class FrameDecoder {
         sets = next
     }
 
-    private static func format(_ sets: [[UInt8]], _ codec: VideoCodec) throws -> CMVideoFormatDescription {
+    static func format(_ sets: [[UInt8]], _ codec: VideoCodec) throws -> CMVideoFormatDescription {
         var created: CMFormatDescription?
         // One piece of memory for all, so that the pointers stay valid together.
         let all = sets.flatMap { $0 }
@@ -92,7 +92,7 @@ final class FrameDecoder {
         return format
     }
 
-    private static func buffer(_ sample: [UInt8], _ format: CMVideoFormatDescription) throws -> CMSampleBuffer {
+    static func buffer(_ sample: [UInt8], _ format: CMVideoFormatDescription) throws -> CMSampleBuffer {
         guard !sample.isEmpty else { throw Failure(step: "빈 그림", code: 0) }
         var memory: CMBlockBuffer?
         var status = CMBlockBufferCreateWithMemoryBlock(
@@ -112,5 +112,104 @@ final class FrameDecoder {
             sampleTimingArray: nil, sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &created)
         guard status == noErr, let buffer = created else { throw Failure(step: "묶기", code: status) }
         return buffer
+    }
+}
+
+/// Decodes pictures that build on each other.
+enum FrameRun {
+    private final class Results {
+        private let lock = NSLock()
+        private var pictures: [Int64: CVPixelBuffer] = [:]
+
+        func put(_ picture: CVPixelBuffer, _ ticks: Int64) {
+            lock.lock()
+            defer { lock.unlock() }
+            pictures[ticks] = picture
+        }
+
+        var all: [Int64: CVPixelBuffer] {
+            lock.lock()
+            defer { lock.unlock() }
+            return pictures
+        }
+    }
+
+    /// Hands back the wanted ones, by their time; fewer when some cannot be decoded. The first frame is a key
+    /// frame. Without a size the pictures keep their own.
+    static func decode(
+        _ frames: ArraySlice<FrameStrip.Frame>, _ codec: VideoCodec, wanted: Set<Int64>, size: CGSize? = nil
+    ) throws -> [Int64: CVPixelBuffer] {
+        guard let sets = frames.lazy.compactMap({ ElementaryStream.parameterSets($0.data, codec) }).first else {
+            throw FrameDecoder.Failure(step: "매개변수 없음", code: 0)
+        }
+        let format = try FrameDecoder.format(sets, codec)
+        var attributes: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+        ]
+        if let size {
+            attributes[kCVPixelBufferWidthKey] = Int(size.width)
+            attributes[kCVPixelBufferHeightKey] = Int(size.height)
+        }
+        var created: VTDecompressionSession?
+        let made = VTDecompressionSessionCreate(
+            allocator: nil, formatDescription: format, decoderSpecification: nil,
+            imageBufferAttributes: attributes as CFDictionary, outputCallback: nil, decompressionSessionOut: &created)
+        // A new one for every run: pictures from elsewhere must not serve as a base.
+        guard let session = created else { throw FrameDecoder.Failure(step: "디코더", code: made) }
+        defer { VTDecompressionSessionInvalidate(session) }
+        let results = Results()
+        for frame in frames {
+            let sample = ElementaryStream.sample(frame.data, codec)
+            guard !sample.isEmpty else { continue }
+            let isWanted = wanted.contains(frame.ticks)
+            var flags: VTDecodeFrameFlags = [._EnableAsynchronousDecompression]
+            if !isWanted { flags.insert(._DoNotOutputFrame) }
+            let ticks = frame.ticks
+            let sent = VTDecompressionSessionDecodeFrame(
+                session, sampleBuffer: try FrameDecoder.buffer(sample, format), flags: flags, infoFlagsOut: nil
+            ) { status, _, pixels, _, _ in
+                if status == noErr, isWanted, let pixels { results.put(pixels, ticks) }
+            }
+            // The system takes the decoder away while the app is not on the screen.
+            if sent == kVTInvalidSessionErr { throw FrameDecoder.Failure(step: "디코딩", code: sent) }
+        }
+        VTDecompressionSessionFinishDelayedFrames(session)
+        VTDecompressionSessionWaitForAsynchronousFrames(session)
+        return results.all
+    }
+
+    static func picture(_ pixels: CVPixelBuffer) throws -> CGImage {
+        var image: CGImage?
+        let status = VTCreateCGImageFromCVPixelBuffer(pixels, options: nil, imageOut: &image)
+        guard let image else { throw FrameDecoder.Failure(step: "그림", code: status) }
+        return image
+    }
+}
+
+extension PictureMatch {
+    static var size: CGSize { CGSize(width: width, height: height) }
+
+    static func grey(_ picture: CGImage) -> [UInt8]? {
+        var bytes = [UInt8](repeating: 0, count: width * height)
+        let isDrawn = bytes.withUnsafeMutableBytes { memory in
+            guard let context = CGContext(
+                data: memory.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(picture, in: CGRect(origin: .zero, size: size))
+            return true
+        }
+        return isDrawn ? bytes : nil
+    }
+
+    /// Of a picture that was decoded in this size.
+    static func grey(_ pixels: CVPixelBuffer) -> [UInt8]? {
+        guard CVPixelBufferLockBaseAddress(pixels, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
+        guard let memory = CVPixelBufferGetBaseAddressOfPlane(pixels, 0),
+              CVPixelBufferGetWidthOfPlane(pixels, 0) == width, CVPixelBufferGetHeightOfPlane(pixels, 0) == height
+        else { return nil }
+        let stride = CVPixelBufferGetBytesPerRowOfPlane(pixels, 0)
+        return (0..<height).flatMap { UnsafeRawBufferPointer(start: memory + $0 * stride, count: width) }
     }
 }

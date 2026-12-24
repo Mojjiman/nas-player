@@ -73,6 +73,14 @@ final class FolderChoiceStore: ObservableObject {
 }
 
 extension URL {
+    func removeTemporary() {
+        do {
+            try FileManager.default.removeItem(at: self)
+        } catch {
+            AppLog.shared.add("임시 그림을 지우지 못했습니다: \(error.localizedDescription)")
+        }
+    }
+
     /// The next save would overwrite a file that could not be read, and with it everything in it.
     func keepUnreadableCopy() throws {
         let copy = appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970))")

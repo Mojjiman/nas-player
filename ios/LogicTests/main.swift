@@ -404,6 +404,66 @@ for (name, codec, starts) in recordings {
     let damaged = Array(bytes[..<6_000]) + bytes[6_100...]
     check(keyFrame(damaged, from: 5_000, program)?.start == starts[1] - 100, "\(name): 빠진 데이터 뒤에서 다시 맞추기")
 }
+var ranges = TagLibrary()
+let moment = ranges.add(ms: 60_000, to: videoA, title: "a.ts", lengthMs: 0, now: day).tag
+check(!ranges.setEnd(moment.id, toMs: 60_500) && !ranges.setEnd(moment.id, toMs: 10_000), "끝은 시작보다 뒤")
+check(ranges.setEnd(moment.id, toMs: 75_000), "구간으로 만들기")
+let stretch = ranges.video(for: videoA)!.tags[0]
+check(stretch.timeText == "0:01:00–0:01:15", "구간의 시간")
+let turn = RangeRepeat(stretch)!
+check(turn.verdict(at: 58_000) == .inside && turn.verdict(at: 74_999) == .inside, "구간 안과 바로 앞 키프레임")
+check(turn.verdict(at: 75_000) == .over && turn.verdict(at: 76_500) == .over, "구간의 끝")
+check(turn.verdict(at: 200_000) == .left && turn.verdict(at: 1_000) == .left, "다른 곳으로 가면 반복이 끝난다")
+check(ranges.setEnd(moment.id, toMs: nil) && RangeRepeat(ranges.video(for: videoA)!.tags[0]) == nil, "다시 한 순간으로")
+check(Clock.exactText(3_723_456) == "1:02:03.45", "한 장의 시간")
+
+func found(_ name: String, _ path: String? = nil) -> NewVideo { NewVideo(source: .smb(path: path ?? "/" + name), title: name) }
+var calendar = Calendar(identifier: .gregorian)
+calendar.timeZone = TimeZone(identifier: "Asia/Seoul")!
+let christmas = calendar.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 13))!
+let fresh = NewVideoRules.newest(
+    [found("[a]_x_20261210_0900.ts"), found("[b]_y_20261224_0100.ts"), found("[a]_z_20261209_2359.ts"), found("clip.ts"),
+     found("[b]_y_20261224_0100.ts"), found("[c]_w_20261223_2300.ts")], now: christmas, calendar: calendar)
+check(fresh.map(\.title) == ["[b]_y_20261224_0100.ts", "[c]_w_20261223_2300.ts", "[a]_x_20261210_0900.ts"], "새 녹화 \(fresh.map(\.title))")
+
+// Single pictures: 100 of them, 40 ms apart, whatever the order in the file and however it is cut up for reading.
+for (name, codec, starts) in recordings {
+    let bytes = recording(name)
+    guard let program = TransportStream.program(in: bytes),
+          let beginning = TransportStream.beginning(of: bytes, program) else { continue }
+    let clock = StreamClock(beginning: beginning)
+    var frames: [FrameStrip.Frame] = []
+    var from = 0
+    var window = 0
+    while window < bytes.count {
+        window = min(bytes.count, window + 9_000)
+        let part = TransportStream.pictures(
+            in: Array(bytes[..<window]), from: from, of: program, isAtEnd: window == bytes.count)
+        frames += part.pictures.map {
+            FrameStrip.Frame(ticks: clock.ticks($0.pts), start: UInt64($0.start), isKey: $0.isKey, data: $0.data)
+        }
+        from = part.rest
+    }
+    check(frames.count == 100, "\(name): 그림 \(frames.count)장")
+    check(frames.filter(\.isKey).map(\.start) == starts.map { UInt64($0) }, "\(name): 키프레임 자리")
+    let strip = FrameStrip(frames, isAtEnd: true)
+    check(strip.places.count == 100, "\(name): 보여 줄 그림 \(strip.places.count)장")
+    let steps = strip.places.dropFirst().map { strip.ticks(at: $0) - strip.ticks(at: $0 - 1) }
+    check(steps.allSatisfy { $0 == 3_600 }, "\(name): 시간 순")
+    // Ten pictures before the third key frame: the second one is where decoding has to start.
+    let needed = strip.needed(for: 40...45)
+    check(needed.first?.start == UInt64(starts[1]) && needed.contains { $0.ticks == strip.ticks(at: 45) }, "\(name): 풀 그림")
+    check(strip.key(before: strip.ticks(at: 49))?.start == UInt64(starts[1]), "\(name): 앞의 키프레임")
+    // From the second key frame on; in "hevc" some pictures after it belong before it.
+    let later = FrameStrip(Array(frames[(frames.firstIndex { $0.start == UInt64(starts[1]) } ?? 0)...]), isAtEnd: false)
+    check(later.places.first.map { later.ticks(at: $0) } == strip.ticks(at: 25), "\(name): 앞 그림이 없는 것은 뺀다")
+    check(later.places.last.map { later.ticks(at: $0) } == strip.ticks(at: 99) - 46_800, "\(name): 끝의 반 초는 뺀다")
+}
+let greys = [Int64(0), 3_600, 7_200].map { ($0, (0..<50).map { place in UInt8(place == Int($0 / 3_600) * 10 ? 200 : 40) }) }
+let shot = greys[1].1.map { $0 + 9 }
+check(PictureMatch.best(for: shot, at: 90_000, among: Dictionary(uniqueKeysWithValues: greys)) == 3_600, "같은 그림 찾기")
+let still = Dictionary(uniqueKeysWithValues: greys.map { ($0.0, greys[0].1) })
+check(PictureMatch.best(for: greys[0].1, at: 7_000, among: still) == 7_200, "모두 같으면 시간이 가까운 것")
 check(TransportStream.program(in: [UInt8](repeating: 0x47, count: 4_000)) == nil, "TS가 아닌 것")
 check(TransportStream.program(in: []) == nil, "빈 파일")
 // The same pictures in files that list their key frames. The list of the MP4 is at its end, its first picture

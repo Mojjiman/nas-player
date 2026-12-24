@@ -6,6 +6,9 @@ struct HomeView: View {
     @EnvironmentObject private var settings: ServerSettings
     @EnvironmentObject private var tags: TagStore
     @EnvironmentObject private var watched: HistoryStore
+    @EnvironmentObject private var newVideos: NewVideoStore
+    @EnvironmentObject private var thumbnails: ThumbnailStore
+    @Environment(\.scenePhase) private var scenePhase
 
     private var unfinished: [WatchedVideo] {
         Array(watched.history.unfinished.prefix(AppConfig.homeRowLimit))
@@ -16,6 +19,14 @@ struct HomeView: View {
         Array(watched.history.videos.filter { $0.resumeMs == nil }.prefix(AppConfig.homeRowLimit))
     }
 
+    /// New recordings that were not opened yet.
+    private var unseen: [PlayItem] {
+        let opened = Set(watched.history.videos.map(\.source))
+        let items = newVideos.videos.lazy.filter { !opened.contains($0.source) }
+            .compactMap { settings.playItem(source: $0.source, title: $0.title, lengthMs: 0) }
+        return Array(items.prefix(AppConfig.homeRowLimit))
+    }
+
     private var tagged: [TagMoment] {
         Array(tags.library.moments(.newest).prefix(AppConfig.homeRowLimit))
     }
@@ -23,9 +34,11 @@ struct HomeView: View {
     @State private var editing = TagEditing()
 
     var body: some View {
+        let unseen = unseen
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 28) {
                 if !unfinished.isEmpty { shelf("이어보기", unfinished, width: 280) }
+                if !unseen.isEmpty { newShelf(unseen) }
                 if !tagged.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("최근 태그").font(.title2.bold()).padding(.horizontal)
@@ -36,9 +49,46 @@ struct HomeView: View {
             }
             .padding(.vertical)
         }
-        .overlay { if unfinished.isEmpty, tagged.isEmpty, recent.isEmpty { emptyNote } }
+        .overlay { if unfinished.isEmpty, unseen.isEmpty, tagged.isEmpty, recent.isEmpty { emptyNote } }
+        .refreshable { await newVideos.look(in: settings, with: thumbnails, isAsked: true) }
+        .task(id: Look(folders: settings.nas.folders, isActive: scenePhase == .active)) {
+            if scenePhase == .active { await newVideos.look(in: settings, with: thumbnails) }
+        }
         .navigationTitle("홈")
         .tagEditing($editing)
+    }
+
+    private struct Look: Equatable {
+        let folders: [NASFolder]
+        let isActive: Bool
+    }
+
+    private func newShelf(_ items: [PlayItem]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("새 녹화").font(.title2.bold()).padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(items, id: \.source) { item in
+                        let name = VideoName(item.title)
+                        Button { play(item) } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                VideoThumbnail(item: item)
+                                Text(name.title)
+                                    .font(.subheadline.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
+                                if let detail = name.detail {
+                                    Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu { WatchedVideoMenu(item: item, play: play) }
+                        .frame(width: 240)
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
     }
 
     private var hasNAS: Bool { !settings.nas.connected.isEmpty }

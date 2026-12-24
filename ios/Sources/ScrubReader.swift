@@ -1,3 +1,4 @@
+import CoreVideo
 import UIKit
 
 /// The picture under the finger, much sooner than a second player can show it: reads the piece of the
@@ -11,6 +12,24 @@ final class ScrubReader: ObservableObject {
         /// Only for MPEG-TS; in the other files VLC finds the place by its time.
         var position: Double?
     }
+
+    /// One single picture, after stepping through them.
+    struct Step {
+        let image: UIImage
+        let ms: Int32
+        let ticks: Int64
+        /// The last place before it from which VLC can play.
+        let key: SeekPlace
+    }
+
+    /// Lies over the video, which stays paused where it was.
+    @Published private(set) var step: Step?
+    /// Only recordings in MPEG-TS can be read picture by picture.
+    @Published private(set) var canStep = false
+    private var stepsWanted = 0
+    private var isStepping = false
+    /// Changes when the stepping is over, so that pictures arriving late are left out.
+    private var stepRound = 0
 
     /// Stays until the next drag.
     @Published private(set) var picture: Picture?
@@ -49,9 +68,13 @@ final class ScrubReader: ObservableObject {
         worker = ScrubWorker(file, format, shown: { [weak self] picture, wish, bytes in
             DispatchQueue.main.async { self?.arrived(picture, wish, bytes) }
         }, gaveUp: { [weak self] in
-            DispatchQueue.main.async { self?.isUsable = false }
+            DispatchQueue.main.async {
+                self?.isUsable = false
+                self?.canStep = false
+            }
         })
         isUsable = true
+        canStep = format == nil
     }
 
     /// Opens the file and reads what is around the place being watched.
@@ -61,6 +84,7 @@ final class ScrubReader: ObservableObject {
     }
 
     func begin(map: TimeMap?) {
+        endSteps()
         drag += 1
         picture = nil
         let bytes = report.bytes
@@ -89,9 +113,68 @@ final class ScrubReader: ObservableObject {
     func forget() { worker?.forget() }
 
     func stop() {
+        endSteps()
         hangUp()
         worker = nil
         isUsable = false
+        canStep = false
+    }
+
+    // MARK: Single pictures
+
+    /// Goes on by some pictures, or back. `shot` is asked once, for what VLC shows at that moment.
+    func step(by count: Int, fromMs ms: Int32, map: TimeMap?, shot: @escaping () async -> UIImage?) {
+        guard canStep, let map else { return }
+        stepsWanted = min(AppConfig.stepBacklog, max(-AppConfig.stepBacklog, stepsWanted + count))
+        guard !isStepping else { return }
+        isStepping = true
+        let round = stepRound
+        Task { @MainActor in
+            let picture = step == nil ? await shot() : nil
+            if round == stepRound { takeSteps(ms, map, picture?.cgImage.flatMap { PictureMatch.grey($0) }) }
+        }
+    }
+
+    private func takeSteps(_ ms: Int32, _ map: TimeMap, _ shot: [UInt8]?) {
+        let count = stepsWanted
+        stepsWanted = 0
+        guard count != 0, let worker else {
+            isStepping = false
+            return
+        }
+        let round = stepRound
+        let request = ScrubWorker.StepRequest(count: count, ms: step?.ms ?? ms, ticks: step?.ticks, shot: shot, map: map)
+        worker.step(request) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self, round == self.stepRound else { return }
+                switch result {
+                case .success(let next):
+                    if let next { self.step = next }
+                    self.takeSteps(ms, map, nil)
+                case .failure:
+                    // The worker has said why. The buttons go away.
+                    self.stepsWanted = 0
+                    self.isStepping = false
+                    self.canStep = false
+                }
+            }
+        }
+    }
+
+    /// The video itself shows again.
+    func endSteps() {
+        guard step != nil || isStepping else { return }
+        stepRound += 1
+        step = nil
+        stepsWanted = 0
+        isStepping = false
+        worker?.endSteps()
+    }
+
+    /// The last place before a time from which VLC can play. nil when it cannot be found.
+    func findKey(beforeMs ms: Int32, map: TimeMap?, found: @escaping (SeekPlace?) -> Void) {
+        guard canStep, let map, let worker else { return found(nil) }
+        worker.findKey(beforeMs: ms, map: map) { place in DispatchQueue.main.async { found(place) } }
     }
 
     private func arrived(_ next: Picture, _ wish: ScrubWorker.Wish, _ bytes: Int) {
@@ -112,6 +195,15 @@ final class ScrubWorker {
         /// nil while only getting ready.
         let drag: Int?
         let askedAt = Date()
+    }
+
+    struct StepRequest {
+        let count: Int
+        let ms: Int32
+        /// Exactly the picture shown now; nil at the first step.
+        let ticks: Int64?
+        let shot: [UInt8]?
+        let map: TimeMap
     }
 
     private struct Failure: Error {
@@ -147,6 +239,9 @@ final class ScrubWorker {
     private var failures = 0
     private var lastTargetMs: Int32?
     private var hasGivenUp = false
+    /// Around the picture shown while stepping.
+    private var strip: FrameStrip?
+    private var unpacked: [Int64: CVPixelBuffer] = [:]
 
     init(
         _ file: ShareFile, _ format: FrameIndex.Format?, shown: @escaping (ScrubReader.Picture, Wish, Int) -> Void,
@@ -170,11 +265,13 @@ final class ScrubWorker {
             self.file.close()
             self.decoder.close()
             self.failures = 0
+            self.dropStrip()
         }
     }
 
     func forget() {
         queue.async {
+            self.dropStrip()
             self.chunks.removeAll()
             self.scenes.removeAll()
         }
@@ -196,25 +293,176 @@ final class ScrubWorker {
 
     private func failed(_ error: Error, _ wish: Wish) {
         failures += 1
-        let reason: String
-        var isFinal = failures >= AppConfig.scrubFailures
-        switch error {
-        case let error as Failure:
-            reason = error.reason
-            isFinal = isFinal || error.isFinal
-        case let error as FrameIndex.Failure:
-            reason = error.reason
-            isFinal = isFinal || error.isFinal
-        case let error as ShareFile.Failure: reason = "NAS \(error.step) \(error.code)"
-        case let error as FrameDecoder.Failure: reason = "\(error.step) \(error.code)"
-        default: reason = error.localizedDescription
-        }
+        let (reason, isHopeless) = Self.explain(error)
+        let isFinal = isHopeless || failures >= AppConfig.scrubFailures
         AppLog.shared.add("키프레임을 읽지 못했습니다(\(reason))\(isFinal ? ". 작은 미리보기를 씁니다." : "")")
         guard isFinal else { return wishes.putBack(wish) }
         hasGivenUp = true
         file.close()
         decoder.close()
         gaveUp()
+    }
+
+    private static func explain(_ error: Error) -> (reason: String, isFinal: Bool) {
+        switch error {
+        case let error as Failure: return (error.reason, error.isFinal)
+        case let error as FrameIndex.Failure: return (error.reason, error.isFinal)
+        case let error as ShareFile.Failure: return ("NAS \(error.step) \(error.code)", false)
+        case let error as FrameDecoder.Failure: return ("\(error.step) \(error.code)", false)
+        default: return (error.localizedDescription, false)
+        }
+    }
+
+    // MARK: Single pictures
+
+    func step(_ request: StepRequest, _ done: @escaping (Result<ScrubReader.Step?, Error>) -> Void) {
+        queue.async { done(self.trying("한 장씩 넘기지") { try self.stepped(request) }) }
+    }
+
+    func findKey(beforeMs ms: Int32, map: TimeMap, _ done: @escaping (SeekPlace?) -> Void) {
+        queue.async {
+            let result = self.trying("구간의 시작을 찾지") {
+                self.place(of: try self.readStrip(around: ms, map).key(before: Int64(ms) * 90))
+            }
+            if case .success(let place) = result { done(place) } else { done(nil) }
+        }
+    }
+
+    func endSteps() { queue.async { self.dropStrip() } }
+
+    private func dropStrip() {
+        strip = nil
+        unpacked = [:]
+    }
+
+    /// Once more with a new connection: after a long pause the old one may be dead.
+    private func trying<Value>(_ what: String, _ work: () throws -> Value) -> Result<Value, Error> {
+        do {
+            do { return .success(try work()) } catch is ShareFile.Failure { return .success(try work()) }
+        } catch {
+            AppLog.shared.add("\(what) 못했습니다(\(Self.explain(error).reason))")
+            return .failure(error)
+        }
+    }
+
+    /// nil when no picture is left in that direction.
+    private func stepped(_ request: StepRequest) throws -> ScrubReader.Step? {
+        var strip = try self.strip ?? readStrip(around: request.ms, request.map)
+        let here = try request.ticks ?? match(request, strip)
+        guard var place = strip.nearest(to: here) else { throw Failure(reason: "그림이 없음") }
+        place += request.count
+        if !strip.places.contains(place) {
+            strip = try readStrip(around: StreamClock.ms(ofTicks: here), request.map)
+            guard let again = strip.nearest(to: here) else { throw Failure(reason: "그림이 없음") }
+            // At the beginning and the end of the file there may be fewer.
+            place = min(max(again + request.count, strip.places.lowerBound), strip.places.upperBound - 1)
+        }
+        self.strip = strip
+        let direction = request.count > 0 ? 1 : -1
+        for _ in 0..<AppConfig.stepSkips where strip.places.contains(place) {
+            let ticks = strip.ticks(at: place)
+            if unpacked[ticks] == nil { try unpack(place, direction, strip) }
+            if let pixels = unpacked[ticks], let key = self.place(of: strip.key(before: ticks)) {
+                return ScrubReader.Step(
+                    image: UIImage(cgImage: try FrameRun.picture(pixels)), ms: StreamClock.ms(ofTicks: ticks),
+                    ticks: ticks, key: key)
+            }
+            place += direction
+        }
+        return nil
+    }
+
+    /// Unpacks a picture together with the next ones in that direction.
+    private func unpack(_ place: Int, _ direction: Int, _ strip: FrameStrip) throws {
+        guard let program else { return }
+        let size = unpacked.values.first.map { CVPixelBufferGetDataSize($0) } ?? 0
+        let range = AppConfig.stepPictures
+        let ahead = size > 0 ? min(range.upperBound, max(range.lowerBound, AppConfig.stepMemory / size)) : range.lowerBound
+        let before = direction > 0 ? AppConfig.stepBehind : ahead, behind = direction > 0 ? ahead : AppConfig.stepBehind
+        let wanted = max(strip.places.lowerBound, place - before)...min(strip.places.upperBound - 1, place + behind)
+        // First, so that not twice as many are kept.
+        unpacked = [:]
+        unpacked = try FrameRun.decode(
+            strip.needed(for: wanted), program.codec, wanted: Set(wanted.map { strip.ticks(at: $0) }))
+    }
+
+    /// The picture that VLC shows.
+    private func match(_ request: StepRequest, _ strip: FrameStrip) throws -> Int64 {
+        let ticks = Int64(request.ms) * 90
+        guard let nearest = strip.nearest(to: ticks) else { throw Failure(reason: "그림이 없음") }
+        let close = strip.places.filter { abs(strip.ticks(at: $0) - ticks) <= Int64(AppConfig.stepLeastMs) * 90 }
+        guard let program, let shot = request.shot, let first = close.first, let last = close.last else {
+            return strip.ticks(at: nearest)
+        }
+        let startedAt = Date()
+        let small = try FrameRun.decode(
+            strip.needed(for: first...last), program.codec, wanted: Set(close.map { strip.ticks(at: $0) }),
+            size: PictureMatch.size)
+        let found = PictureMatch.best(for: shot, at: ticks, among: small.compactMapValues { PictureMatch.grey($0) })
+        AppLog.shared.add(String(
+            format: "한 장씩 넘기기: 그림 %d장에서 찾음, VLC 시간과 %+.2f초, %.2f초 걸림", small.count,
+            Double((found ?? ticks) - ticks) / 90_000, Date().timeIntervalSince(startedAt)))
+        return found ?? strip.ticks(at: nearest)
+    }
+
+    private func place(of key: FrameStrip.Frame?) -> SeekPlace? {
+        key.map { SeekPlace(ms: StreamClock.ms(ofTicks: $0.ticks), position: position(ofByte: $0.start)) }
+    }
+
+    /// Reads the pictures around a time, from a key frame well before it on.
+    private func readStrip(around ms: Int32, _ wished: TimeMap) throws -> FrameStrip {
+        guard format == nil else { throw Failure(reason: "TS가 아님", isFinal: true) }
+        try file.open()
+        try prepare()
+        guard let clock, !clockIsUseless else { throw Failure(reason: "시간이 이어지지 않음", isFinal: true) }
+        let size = Double(file.size)
+        var map = self.map ?? wished
+        var early = AppConfig.stepReachMs
+        for _ in 0..<AppConfig.stepTries {
+            let from = max(0, ms - early)
+            let (start, key) = try keyFrame(near: UInt64(map.position(forMs: from) * size))
+            let found = clock.ms(key.pts)
+            map.add(position: Double(start) / size, ms: found)
+            let isEarly = found <= ms - AppConfig.stepLeastMs
+            if isEarly || from == 0, ms - found <= AppConfig.stepFarthestMs {
+                self.map = map
+                return try readStrip(from: start, toMs: ms + AppConfig.stepReachMs, clock)
+            }
+            // Key frames far apart: look further back.
+            if !isEarly { early *= 2 }
+        }
+        throw Failure(reason: "그 자리의 키프레임이 없음")
+    }
+
+    private func readStrip(from start: UInt64, toMs: Int32, _ clock: StreamClock) throws -> FrameStrip {
+        guard let program else { throw Failure(reason: "모르는 영상 형식", isFinal: true) }
+        let chunk = UInt64(AppConfig.scrubChunk)
+        let end = Int64(toMs) * 90 + AppConfig.stepSettleTicks
+        var index = start / chunk
+        let base = index * chunk
+        var window = try self.chunk(index)
+        var from = Int(start - base)
+        var frames: [FrameStrip.Frame] = []
+        while true {
+            let isAtEnd = base + UInt64(window.count) >= file.size
+            let part = TransportStream.pictures(in: window, from: from, of: program, isAtEnd: isAtEnd)
+            frames += part.pictures.map {
+                FrameStrip.Frame(
+                    ticks: clock.ticks($0.pts), start: base + UInt64($0.start), isKey: $0.isKey, data: $0.data)
+            }
+            from = part.rest
+            let isEnough = frames.contains { $0.ticks >= end } || window.count >= AppConfig.stepReadLimit
+            if isAtEnd || isEnough { return FrameStrip(frames, isAtEnd: isAtEnd) }
+            index += 1
+            window += try self.chunk(index)
+        }
+    }
+
+    /// VLC takes positions as Float, which is up to a few hundred bytes off in a large file. Landing a little
+    /// too late would mean waiting for the next key frame.
+    private func position(ofByte start: UInt64) -> Double {
+        let size = Double(file.size)
+        return max(0, Double(start) - size / 8_388_608 - 400) / size
     }
 
     /// Program, first time and, through the file, the size.
@@ -260,12 +508,9 @@ final class ScrubWorker {
                 }
             }
             let scene = try scene(start, frame, clockIsUseless ? wish.targetMs : ms)
-            // VLC takes positions as Float, which is up to a few hundred bytes off in a large file. Landing a
-            // little too late would mean waiting for the next key frame.
-            let margin = size / 8_388_608 + 400
             return ScrubReader.Picture(
                 image: scene.image, targetMs: wish.targetMs, ms: clockIsUseless ? wish.targetMs : scene.ms,
-                position: max(0, Double(start) - margin) / size)
+                position: position(ofByte: start))
         }
     }
 

@@ -67,10 +67,10 @@ struct TagPicture: View {
 }
 
 struct TimeBadge: View {
-    let ms: Int32
+    let tag: TimeTag
 
     var body: some View {
-        Text(Clock.text(ms))
+        Text(tag.timeText)
             .font(.caption.weight(.semibold).monospacedDigit())
             .foregroundStyle(.white)
             .padding(.horizontal, 8)
@@ -98,7 +98,7 @@ struct MomentCard: View {
         Button { if let item { play(item) } } label: {
             VStack(alignment: .leading, spacing: 4) {
                 TagPicture(moment: moment, item: item, order: order, picture: $picture)
-                    .overlay(alignment: .bottomLeading) { TimeBadge(ms: moment.tag.ms) }
+                    .overlay(alignment: .bottomLeading) { TimeBadge(tag: moment.tag) }
                     .clipShape(.rect(cornerRadius: TagStyle.cardRadius))
                     .padding(.bottom, 2)
                 if !moment.tag.name.isEmpty {
@@ -116,12 +116,21 @@ struct MomentCard: View {
         }
         .buttonStyle(CardPressStyle())
         .contextMenu {
-            if let item { Button("여기부터 재생", systemImage: "play.fill") { play(item) } }
+            if let item {
+                Button("여기부터 재생", systemImage: "play.fill") { play(item) }
+                if let range = RangeRepeat(moment.tag) {
+                    Button("구간 반복", systemImage: "repeat") {
+                        var repeated = item
+                        repeated.repeats = range
+                        play(repeated)
+                    }
+                }
+            }
             TagMenuItems(moment: moment, editing: $editing)
         } preview: {
             Color(.secondarySystemFill)
                 .overlay { if let picture { Image(uiImage: picture).resizable().scaledToFill() } }
-                .overlay(alignment: .bottomLeading) { TimeBadge(ms: moment.tag.ms) }
+                .overlay(alignment: .bottomLeading) { TimeBadge(tag: moment.tag) }
                 .frame(width: 320, height: 180)
         }
     }
@@ -140,11 +149,21 @@ struct CardPressStyle: ButtonStyle {
 
 struct TagMenuItems: View {
     let moment: TagMoment
+    /// Where the video is, while it plays.
+    var positionMs: Int32?
     @Binding var editing: TagEditing
     @EnvironmentObject private var store: TagStore
 
     var body: some View {
         Button("이름 바꾸기", systemImage: "pencil") { editing.renaming = moment }
+        if let positionMs, moment.tag.canEnd(atMs: positionMs) {
+            Button("지금 시간까지 구간으로", systemImage: "arrow.right.to.line") {
+                store.change { _ = $0.setEnd(moment.id, toMs: positionMs) }
+            }
+        }
+        if moment.tag.endMs != nil {
+            Button("구간 끝 지우기", systemImage: "bookmark") { store.change { _ = $0.setEnd(moment.id, toMs: nil) } }
+        }
         Button("삭제", systemImage: "trash", role: .destructive) {
             store.change { $0.remove(moment.id) }
             editing.deleted = moment
@@ -152,26 +171,29 @@ struct TagMenuItems: View {
     }
 }
 
-/// Floats over a screen for a moment and offers one thing to do.
+struct ToastAction {
+    let title: String
+    let act: () -> Void
+}
+
+/// Floats over a screen for a moment and offers one or two things to do.
 struct GlassToast<Picture: View>: View {
     let text: String
     let action: String
+    var isEnabled = true
     let act: () -> Void
+    var second: ToastAction?
     @ViewBuilder let picture: Picture
 
     var body: some View {
         HStack(spacing: 12) {
             picture
-            Text(text).font(.subheadline.weight(.medium).monospacedDigit())
-            Button(action: act) {
-                Text(action)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(TagStyle.accent)
-                    .padding(.horizontal, 6)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+            Text(text).font(.subheadline.weight(.medium).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.8)
+            HStack(spacing: 0) {
+                button(action, act).disabled(!isEnabled).opacity(isEnabled ? 1 : 0.4)
+                if let second { button(second.title, second.act) }
             }
-            .buttonStyle(.plain)
+            .fixedSize()
         }
         .padding(.leading, 14)
         .padding(.trailing, 10)
@@ -179,6 +201,18 @@ struct GlassToast<Picture: View>: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 22))
         .contentShape(.rect(cornerRadius: 22))
         .accessibilityElement(children: .contain)
+    }
+
+    private func button(_ title: String, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(TagStyle.accent)
+                .padding(.horizontal, 8)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -245,7 +279,7 @@ struct TagNameSheet: View {
             ScrollView {
                 layout {
                     TagPicture(moment: moment, item: item, picture: $picture)
-                        .overlay(alignment: .bottomLeading) { TimeBadge(ms: moment.tag.ms) }
+                        .overlay(alignment: .bottomLeading) { TimeBadge(tag: moment.tag) }
                         .clipShape(.rect(cornerRadius: TagStyle.cardRadius))
                         .frame(maxWidth: heightClass == .compact ? 160 : 260)
                     VStack(alignment: .leading, spacing: 14) {
@@ -309,7 +343,11 @@ struct TagPanel: View {
     let moments: [TagMoment]
     let item: PlayItem
     let positionMs: Int32
+    /// The tag whose stretch is being repeated.
+    let repeatedID: UUID?
     let seek: (Int32) -> Void
+    /// Begins or ends the repeating.
+    let repeats: (TimeTag) -> Void
     let close: () -> Void
     @State private var editing = TagEditing()
 
@@ -335,7 +373,8 @@ struct TagPanel: View {
                     ForEach(Array(moments.enumerated()), id: \.element.id) { order, moment in
                         TagPanelRow(
                             moment: moment, item: item, order: order, isCurrent: moment.id == current?.id,
-                            seek: seek, editing: $editing)
+                            isRepeated: moment.id == repeatedID, positionMs: positionMs, seek: seek, repeats: repeats,
+                            editing: $editing)
                     }
                 }
                 .listStyle(.plain)
@@ -365,7 +404,10 @@ private struct TagPanelRow: View {
     let item: PlayItem
     let order: Int
     let isCurrent: Bool
+    let isRepeated: Bool
+    let positionMs: Int32
     let seek: (Int32) -> Void
+    let repeats: (TimeTag) -> Void
     @Binding var editing: TagEditing
     @EnvironmentObject private var store: TagStore
     @State private var picture: UIImage?
@@ -378,11 +420,23 @@ private struct TagPanelRow: View {
                     .clipShape(.rect(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 2) {
                     if !moment.tag.name.isEmpty { Text(moment.tag.name).font(.subheadline.weight(.medium)).lineLimit(2) }
-                    Text(Clock.text(moment.tag.ms))
+                    Text(moment.tag.timeText)
                         .font(.subheadline.monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                         .foregroundStyle(isCurrent ? AnyShapeStyle(TagStyle.accent) : AnyShapeStyle(.secondary))
                 }
                 Spacer(minLength: 0)
+                if moment.tag.endMs != nil {
+                    Button { repeats(moment.tag) } label: {
+                        Image(systemName: "repeat")
+                            .foregroundStyle(isRepeated ? AnyShapeStyle(TagStyle.accent) : AnyShapeStyle(.secondary))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isRepeated ? "구간 반복 끝내기" : "구간 반복")
+                }
             }
             .padding(6)
             .background(isCurrent ? TagStyle.accent.opacity(0.18) : .clear, in: .rect(cornerRadius: 16))
@@ -400,6 +454,6 @@ private struct TagPanelRow: View {
             }
             Button("이름", systemImage: "pencil") { editing.renaming = moment }.tint(.gray)
         }
-        .contextMenu { TagMenuItems(moment: moment, editing: $editing) }
+        .contextMenu { TagMenuItems(moment: moment, positionMs: positionMs, editing: $editing) }
     }
 }
