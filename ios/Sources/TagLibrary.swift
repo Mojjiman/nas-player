@@ -3,14 +3,28 @@ import Foundation
 /// Where a video comes from, without addresses or passwords: those stay in the settings,
 /// so tags survive a new NAS address or API key.
 enum VideoSource: Codable, Hashable {
-    case smb(path: String)
+    /// `server` is missing for the first server, as in everything saved before there could be several.
+    /// Make these with `nas`, so that the same video never has two forms.
+    case smb(path: String, server: String? = nil)
     case stash(id: String)
+
+    static func nas(path: String, serverID: String) -> VideoSource {
+        .smb(path: path, server: serverID == NASServer.firstID ? nil : serverID)
+    }
+
+    /// Empty for Stash.
+    var serverID: String {
+        guard case .smb(_, let server) = self else { return "" }
+        return server ?? NASServer.firstID
+    }
 }
 
 struct TimeTag: Codable, Identifiable, Equatable {
     var id = UUID()
     var ms: Int32
     var name: String
+    /// Missing in tags from before 0.3.0.
+    var createdAt: Date?
 }
 
 struct TaggedVideo: Codable, Identifiable, Equatable {
@@ -38,7 +52,10 @@ struct TagLibrary: Codable, Equatable {
     static let sameMomentMs: Int32 = 1000
     static let sameLengthMs: Int32 = 2000
 
-    mutating func add(ms: Int32, to source: VideoSource, title: String, lengthMs: Int32, now: Date = Date()) {
+    /// Returns the tag at that moment and whether it is new.
+    mutating func add(
+        ms: Int32, to source: VideoSource, title: String, lengthMs: Int32, now: Date = Date()
+    ) -> (tag: TimeTag, isNew: Bool) {
         let index: Int
         if let found = videos.firstIndex(where: { $0.source == source }) {
             index = found
@@ -46,11 +63,13 @@ struct TagLibrary: Codable, Equatable {
             videos.append(TaggedVideo(source: source, title: title, lengthMs: lengthMs, tags: [], updatedAt: now))
             index = videos.count - 1
         }
-        guard !videos[index].tags.contains(where: { abs($0.ms - ms) < Self.sameMomentMs }) else { return }
-        videos[index].tags.append(TimeTag(ms: ms, name: ""))
+        if let known = videos[index].tags.first(where: { abs($0.ms - ms) < Self.sameMomentMs }) { return (known, false) }
+        let tag = TimeTag(ms: ms, name: "", createdAt: now)
+        videos[index].tags.append(tag)
         videos[index].tags.sort { $0.ms < $1.ms }
         videos[index].updatedAt = now
         if lengthMs > 0 { videos[index].lengthMs = lengthMs }
+        return (tag, true)
     }
 
     mutating func rename(_ tagID: UUID, to name: String) {

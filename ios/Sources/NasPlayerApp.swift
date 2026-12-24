@@ -3,8 +3,14 @@ import SwiftUI
 
 @main
 struct NasPlayerApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var settings = ServerSettings()
+    @StateObject private var playback = PlaybackSettings()
     @StateObject private var tags = TagStore()
+    @StateObject private var watched = HistoryStore()
+    @StateObject private var thumbnails = ThumbnailStore()
+    @StateObject private var folderChoices = FolderChoiceStore()
+    @StateObject private var tagPictures = TagPictureStore()
 
     init() {
         VLCLibrary.shared().loggers = [VLCLogBridge()]
@@ -12,57 +18,52 @@ struct NasPlayerApp: App {
 
     var body: some Scene {
         WindowGroup {
-            HomeView().environmentObject(settings).environmentObject(tags)
+            RootView()
+                .environmentObject(settings)
+                .environmentObject(playback)
+                .environmentObject(tags)
+                .environmentObject(watched)
+                .environmentObject(thumbnails)
+                .environmentObject(folderChoices)
+                .environmentObject(tagPictures)
         }
     }
 }
 
-struct HomeView: View {
-    @EnvironmentObject private var settings: ServerSettings
+struct RootView: View {
+    private enum Page { case home, folders, tags, settings }
+
+    @EnvironmentObject private var thumbnails: ThumbnailStore
     @EnvironmentObject private var tags: TagStore
-    @State private var showSettings = false
+    @EnvironmentObject private var tagPictures: TagPictureStore
+    @State private var page = Page.home
     @State private var playing: PlayItem?
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section("영상") {
-                    if let root = settings.smbRoot {
-                        NavigationLink {
-                            FolderView(url: root, title: "NAS 폴더") { playing = $0 }
-                        } label: {
-                            Label("NAS 폴더", systemImage: "externaldrive.connected.to.line.below")
-                        }
-                    }
-                    if let root = settings.stashRoot {
-                        NavigationLink {
-                            StashView(client: StashClient(root: root, apiKey: settings.stashAPIKey)) { playing = $0 }
-                        } label: {
-                            Label("Stash", systemImage: "film.stack")
-                        }
-                    }
-                    if settings.smbRoot == nil, settings.stashRoot == nil {
-                        Text("오른쪽 위 설정에서 NAS나 Stash 주소를 넣으세요.").foregroundStyle(.secondary)
-                    }
-                }
-                Section {
-                    NavigationLink {
-                        TagsView { playing = $0 }
-                    } label: {
-                        Label("시간 태그", systemImage: "bookmark").badge(tags.library.tagCount)
-                    }
-                }
-                Section {
-                    NavigationLink { DiagnosticsView() } label: { Label("진단", systemImage: "stethoscope") }
-                }
+        TabView(selection: $page) {
+            Tab("홈", systemImage: "house.fill", value: Page.home) {
+                NavigationStack { HomeView(play: play) { page = .settings } }
             }
-            .navigationTitle("NAS Player")
-            .toolbar {
-                Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                    .accessibilityLabel("연결 설정")
+            Tab("폴더", systemImage: "folder.fill", value: Page.folders) {
+                NavigationStack { SourcesView(play: play) }
+            }
+            Tab("태그", systemImage: "bookmark.fill", value: Page.tags) {
+                NavigationStack { TagsView(play: play) { page = .folders } }
+            }
+            Tab("설정", systemImage: "gearshape.fill", value: Page.settings) {
+                NavigationStack { SettingsView() }
             }
         }
-        .sheet(isPresented: $showSettings) { SettingsView() }
-        .fullScreenCover(item: $playing) { PlayerView(item: $0) }
+        .tabBarMinimizeBehavior(.onScrollDown)
+        // Pictures of tags whose file could not be read are not orphans.
+        .task { if tags.error == nil { tagPictures.removeOrphans(keeping: tags.library) } }
+        .fullScreenCover(item: $playing) { PlayerScreen(first: $0) }
+        // The network belongs to the video while one plays.
+        .onChange(of: playing == nil) { _, isIdle in
+            thumbnails.leavesLengths = !isIdle
+            thumbnails.isPaused = !isIdle
+        }
     }
+
+    private func play(_ item: PlayItem) { playing = item }
 }

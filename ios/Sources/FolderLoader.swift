@@ -5,7 +5,18 @@ struct FolderEntry: Identifiable, Hashable {
     let url: URL
     let name: String
     let isFolder: Bool
+    let serverID: String
     var id: URL { url }
+
+    /// Names the folder in saved pictures. The first server's folders go by their path alone, as before.
+    var folderKey: String { serverID == NASServer.firstID ? url.path : serverID + url.path }
+
+    /// Of a video.
+    var source: VideoSource { .nas(path: url.path, serverID: serverID) }
+
+    func playItem(options: [String: Any]) -> PlayItem {
+        PlayItem(title: name, url: url, options: options, source: source)
+    }
 }
 
 enum LoadState: Equatable {
@@ -19,10 +30,26 @@ enum LoadState: Equatable {
 final class FolderLoader: NSObject, ObservableObject, VLCMediaDelegate {
     @Published private(set) var entries: [FolderEntry] = []
     @Published private(set) var state: LoadState = .idle
+    private(set) var url: URL?
+    private var serverID = ""
     private var media: VLCMedia?
+    private var finished: (() -> Void)?
+    private var absence: AbsenceWatch?
 
-    func load(_ url: URL, options: [String: Any]) {
+    func isLoaded(_ url: URL) -> Bool { self.url == url && state == .loaded }
+
+    /// `finished` is called once, whether or not the folder could be read.
+    func load(
+        _ url: URL, serverID: String, options: [String: Any], finished: (() -> Void)? = nil
+    ) {
+        self.serverID = serverID
+        self.finished = finished
+        absence = AbsenceWatch(left: { [weak self] in self?.media = nil }, returned: { [weak self] in
+            guard let self, self.state == .loading else { return }
+            self.load(url, serverID: serverID, options: options, finished: self.finished)
+        })
         state = .loading
+        self.url = url
         let media = VLCMedia(url: url)
         media.addOptions(options)
         media.delegate = self
@@ -50,8 +77,9 @@ final class FolderLoader: NSObject, ObservableObject, VLCMediaDelegate {
         if let list = media.subitems {
             for index in 0..<max(0, list.count) {
                 guard let child = list.media(at: UInt(index)), let url = child.url else { continue }
+                guard !AppConfig.hiddenFileExtensions.contains(url.pathExtension.lowercased()) else { continue }
                 let name = child.metaData.title ?? url.lastPathComponent
-                found.append(FolderEntry(url: url, name: name, isFolder: child.mediaType == .directory))
+                found.append(FolderEntry(url: url, name: name, isFolder: child.mediaType == .directory, serverID: serverID))
             }
         }
         entries = found.sorted {
@@ -60,10 +88,19 @@ final class FolderLoader: NSObject, ObservableObject, VLCMediaDelegate {
         }
         state = .loaded
         AppLog.shared.add("폴더 항목 \(entries.count)개")
+        reportFinished()
     }
 
     private func fail(_ message: String) {
         state = .failed(message)
         AppLog.shared.add(message)
+        reportFinished()
+    }
+
+    private func reportFinished() {
+        absence = nil
+        let report = finished
+        finished = nil
+        report?()
     }
 }

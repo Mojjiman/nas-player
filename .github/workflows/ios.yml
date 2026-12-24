@@ -28,6 +28,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check logic
+        working-directory: ios
+        run: |
+          xcrun swiftc -o "$RUNNER_TEMP/logic" LogicTests/main.swift \
+            Sources/{AppConfig,TagLibrary,TimeMap,WatchHistory,PictureZoom,PlayItem,FolderPictures,SwipeSeek,NASSetup,VideoName,TagMoments,StallWatch,TransportStream,ScrubRules,SMBPlace,VideoList,FrameIndex,MP4,Matroska,BrightnessDrag}.swift
+          "$RUNNER_TEMP/logic"
+
       - name: Restore MobileVLCKit
         id: vlckit
         uses: actions/cache@v4
@@ -61,11 +68,14 @@ jobs:
           mkdir -p dist/Payload
           cp -R ios/build/Build/Products/Release-iphoneos/NasPlayer.app dist/Payload/
           fw=dist/Payload/NasPlayer.app/Frameworks/MobileVLCKit.framework
-          # 배포 파일에는 iOS 17에서 안 쓰는 armv7·armv7s도 들어 있다. 빼면 용량이 크게 준다.
+          # 배포 파일에는 지금 iPhone에서 안 쓰는 armv7·armv7s도 들어 있다. 빼면 용량이 크게 준다.
           lipo "$fw/MobileVLCKit" -thin arm64 -output "$fw/MobileVLCKit.arm64"
           mv "$fw/MobileVLCKit.arm64" "$fw/MobileVLCKit"
           chmod 755 "$fw/MobileVLCKit"
           file "$fw/MobileVLCKit" | tee /dev/stderr | grep -q 'dynamically linked shared library arm64'
+          # 앱이 쓰는 VLC 옵션이다. 없으면 VLC는 말없이 무시한다.
+          strings -a "$fw/MobileVLCKit" > "$RUNNER_TEMP/vlc-strings"
+          grep -x "prefetch-buffer-size" "$RUNNER_TEMP/vlc-strings" || echo "::warning::VLC에 앞서 읽기 옵션이 없음"
           du -sh dist/Payload/NasPlayer.app
           cd dist && zip -qry NasPlayer-unsigned.ipa Payload
           ls -la NasPlayer-unsigned.ipa
