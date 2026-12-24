@@ -175,29 +175,41 @@ struct CancelHint: View {
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
 
     var body: some View {
+        // Two labels that fade into each other, and no glass: inside a container glass changes its size in jerks and
+        // cannot fade.
         ZStack {
-            // Two texts that fade into each other; one that changed its size and font jumped.
-            if pull.isActive {
-                Label("손을 놓으면 취소 · \(Clock.text(fromMs))에서 계속", systemImage: "xmark.circle.fill")
-                    .font(.headline.monospacedDigit())
-                    .fixedSize()
-            } else {
-                Label("위로 올리면 취소", systemImage: "chevron.up").font(.footnote).fixedSize().opacity(0.8)
-            }
+            Label("위로 올리면 취소", systemImage: "chevron.up")
+                .font(.footnote)
+                .padding(.horizontal, 12)
+                .frame(height: 28)
+                .background { Self.capsule(.black.opacity(0.35)) }
+                .scaleEffect(reducesMotion ? 1 : pull.isActive ? 1.4 : 1 + 0.15 * pull.share)
+                .opacity(pull.isActive ? 0 : 1)
+            Label("손을 놓으면 취소 · \(Clock.text(fromMs))에서 계속", systemImage: "xmark.circle.fill")
+                .font(.headline.monospacedDigit())
+                .padding(.horizontal, 18)
+                .frame(height: 44)
+                .background { Self.capsule(.red.opacity(0.65)) }
+                .scaleEffect(reducesMotion || pull.isActive ? 1 : 0.7)
+                .opacity(pull.isActive ? 1 : 0)
         }
+        .fixedSize()
         .foregroundStyle(.white)
-        .padding(.horizontal, pull.isActive ? 18 : 12)
-        .frame(height: pull.isActive ? 44 : 28)
-        .glassEffect(.regular.tint(pull.isActive ? .red.opacity(0.6) : .black.opacity(0.35)), in: .capsule)
-        // It comes along with the finger a little, and settles where it belongs once that is far enough.
-        .scaleEffect(reducesMotion || pull.isActive ? 1 : 1 + 0.12 * pull.share)
+        // It comes along with the finger a little.
         .offset(y: reducesMotion ? 0 : -14 * pull.share)
         // The rows below must not move under the finger.
         .frame(height: 44)
         .frame(maxWidth: .infinity)
-        .animation(reducesMotion ? nil : .spring(duration: 0.4, bounce: 0.25), value: pull.isActive)
-        .animation(reducesMotion ? nil : .interactiveSpring, value: pull.share)
+        .animation(.spring(duration: 0.35, bounce: reducesMotion ? 0 : 0.25), value: pull.isActive)
+        .animation(.interactiveSpring, value: pull.share)
         .allowsHitTesting(false)
+    }
+
+    private static func capsule(_ tint: Color) -> some View {
+        Capsule()
+            .fill(.ultraThinMaterial)
+            .overlay { Capsule().fill(tint) }
+            .overlay { Capsule().strokeBorder(.white.opacity(0.2), lineWidth: 0.5) }
     }
 }
 

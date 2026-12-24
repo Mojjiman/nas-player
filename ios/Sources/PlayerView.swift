@@ -798,11 +798,14 @@ struct PlayerView: View {
             if let scrubbing {
                 // Swiping on the picture has no bar to pull away from.
                 if swipe == nil { CancelHint(pull: pull, fromMs: dragFromMs) }
-                // On the way up it fades and sinks towards the bar.
-                previewRow(ms: scrubbing)
-                    .opacity(isCancelling ? 0 : 1 - 0.5 * pull.share)
-                    .scaleEffect(isCancelling && !reducesMotion ? 0.85 : 1, anchor: .bottom)
-                    .animation(.smooth(duration: 0.3), value: pull)
+                ZStack {
+                    // Glass does not fade, it can only leave. The small picture stays: VLC draws into it.
+                    if !isCancelling || !reader.isUsable {
+                        previewRow(ms: scrubbing).opacity(isCancelling ? 0 : 1).transition(.opacity)
+                    }
+                }
+                .frame(height: reader.isUsable ? SeekLabel.height : SeekPreview.height)
+                .animation(.smooth(duration: 0.25), value: isCancelling)
             } else {
                 HStack(spacing: 10) {
                     if !tags.isEmpty { tagsButton }
