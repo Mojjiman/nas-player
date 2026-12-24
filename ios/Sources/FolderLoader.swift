@@ -8,8 +8,7 @@ struct FolderEntry: Identifiable, Hashable {
     let serverID: String
     var id: URL { url }
 
-    /// Names the folder in saved pictures. The first server's folders go by their path alone, as before.
-    var folderKey: String { serverID == NASServer.firstID ? url.path : serverID + url.path }
+    var folderKey: String { NASServer.folderKey(path: url.path, serverID: serverID) }
 
     /// Of a video.
     var source: VideoSource { .nas(path: url.path, serverID: serverID) }

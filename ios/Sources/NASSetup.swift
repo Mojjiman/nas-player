@@ -11,6 +11,10 @@ struct NASServer: Codable, Identifiable, Equatable {
     /// Kept, so that tags can say what is missing and adding it again revives them.
     var isRemoved = false
 
+    /// Names a folder in saved pictures. The first server's folders go by their path alone, as before there could
+    /// be several.
+    static func folderKey(path: String, serverID: String) -> String { serverID == firstID ? path : serverID + path }
+
     func isAt(_ host: String) -> Bool { self.host.caseInsensitiveCompare(host) == .orderedSame }
 }
 

@@ -5,6 +5,7 @@ struct SettingsView: View {
     @EnvironmentObject private var playback: PlaybackSettings
     @EnvironmentObject private var watched: HistoryStore
     @EnvironmentObject private var thumbnails: ThumbnailStore
+    @EnvironmentObject private var backups: BackupStore
     @State private var isConnecting = false
     @State private var confirmsHistory = false
     @State private var confirmsThumbnails = false
@@ -57,6 +58,18 @@ struct SettingsView: View {
                     재생 화면의 메뉴에서 바꾼 속도와 화면은 그 영상에만 적용됩니다.
                     """)
             }
+            Section {
+                NavigationLink { BackupView() } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("백업")
+                            Text(backupState).font(.caption).foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "externaldrive.badge.timemachine")
+                    }
+                }
+            }
             Section("저장한 것") {
                 Button("시청 기록 지우기", role: .destructive) { confirmsHistory = true }
                     .disabled(watched.history.videos.isEmpty)
@@ -80,6 +93,12 @@ struct SettingsView: View {
         }
         .navigationTitle("설정")
         .sheet(isPresented: $isConnecting) { NASFolderSheet(connects: true) }
+    }
+
+    private var backupState: String {
+        if let problem = backups.problems.values.first { return problem }
+        guard let last = backups.done.values.map(\.date).max() else { return "아직 백업하지 않음" }
+        return "마지막 백업 " + last.formatted(.relative(presentation: .named))
     }
 
     private func summary(_ server: NASServer) -> String {

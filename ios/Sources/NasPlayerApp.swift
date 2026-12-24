@@ -12,6 +12,7 @@ struct NasPlayerApp: App {
     @StateObject private var folderChoices = FolderChoiceStore()
     @StateObject private var tagPictures = TagPictureStore()
     @StateObject private var newVideos = NewVideoStore()
+    @StateObject private var backups = BackupStore()
 
     init() {
         VLCLibrary.shared().loggers = [VLCLogBridge()]
@@ -28,6 +29,11 @@ struct NasPlayerApp: App {
                 .environmentObject(folderChoices)
                 .environmentObject(tagPictures)
                 .environmentObject(newVideos)
+                .environmentObject(backups)
+                .onAppear {
+                    backups.start(.init(
+                        settings: settings, playback: playback, tags: tags, watched: watched, choices: folderChoices))
+                }
         }
     }
 }
@@ -38,6 +44,7 @@ struct RootView: View {
     @EnvironmentObject private var thumbnails: ThumbnailStore
     @EnvironmentObject private var tags: TagStore
     @EnvironmentObject private var tagPictures: TagPictureStore
+    @EnvironmentObject private var backups: BackupStore
     @State private var page = Page.home
     @State private var playing: PlayItem?
 
@@ -64,7 +71,19 @@ struct RootView: View {
         .onChange(of: playing == nil) { _, isIdle in
             thumbnails.leavesLengths = !isIdle
             thumbnails.isPaused = !isIdle
+            backups.isPaused = !isIdle
         }
+        .restoreQuestion(offered, title: "전에 쓰던 백업이 있습니다", no: "아니요") { backup, isWanted in
+            backups.answer(backup, isWanted: isWanted)
+        }
+        .alert(
+            "백업", isPresented: Binding(get: { backups.note != nil }, set: { if !$0 { backups.note = nil } }),
+            presenting: backups.note
+        ) { _ in Button("확인") {} } message: { Text($0) }
+    }
+
+    private var offered: Binding<Backup?> {
+        Binding(get: { playing == nil ? backups.offer : nil }, set: { if $0 == nil { backups.offer = nil } })
     }
 
     private func play(_ item: PlayItem) { playing = item }

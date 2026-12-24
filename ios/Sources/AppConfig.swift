@@ -232,6 +232,14 @@ enum AppConfig {
 
     static let historyFileName = "history.json"
     static let maxHistory = 200
+    static let backupFolderName = "Cue 백업"
+    /// After the last change.
+    static let backupDelay: TimeInterval = 5
+    /// The settings in UserDefaults that go into a backup.
+    static let backupSettingKeys = [
+        "playbackRate", "skipSeconds", "holdRate", "resumePlayback", "playsNext", "videoOrder", "hidesWatched",
+        "turnsToLandscape", "fillScreen", "tagLayout", "tagOrder", "showsRemainingTime",
+    ]
     static let progressSaveIntervalMs: Int32 = 10_000
     static let resumeAfterMs: Int32 = 15_000
     /// Stopping in the last part counts as having seen the video.

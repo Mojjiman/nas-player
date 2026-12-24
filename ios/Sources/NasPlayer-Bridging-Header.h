@@ -6,6 +6,7 @@
 
 struct smb2_context;
 struct smb2fh;
+struct smb2dir;
 
 struct smb2_stat_64 {
     uint32_t smb2_type;
@@ -20,6 +21,11 @@ struct smb2_stat_64 {
     uint64_t smb2_ctime_nsec;
     uint64_t smb2_btime;
     uint64_t smb2_btime_nsec;
+};
+
+struct smb2dirent {
+    const char *name;
+    struct smb2_stat_64 st;
 };
 
 // The framework holds only what VLC itself uses, so the calls that wait for their answer are missing.
@@ -42,6 +48,13 @@ int smb2_fstat_async(struct smb2_context *smb2, struct smb2fh *fh, struct smb2_s
                      smb2_command_cb cb, void *cb_data);
 int smb2_pread_async(struct smb2_context *smb2, struct smb2fh *fh, uint8_t *buf, uint32_t count, uint64_t offset,
                      smb2_command_cb cb, void *cb_data);
+int smb2_pwrite_async(struct smb2_context *smb2, struct smb2fh *fh, const uint8_t *buf, uint32_t count,
+                      uint64_t offset, smb2_command_cb cb, void *cb_data);
+int smb2_close_async(struct smb2_context *smb2, struct smb2fh *fh, smb2_command_cb cb, void *cb_data);
+int smb2_mkdir_async(struct smb2_context *smb2, const char *path, smb2_command_cb cb, void *cb_data);
+int smb2_opendir_async(struct smb2_context *smb2, const char *path, smb2_command_cb cb, void *cb_data);
+struct smb2dirent *smb2_readdir(struct smb2_context *smb2, struct smb2dir *smb2dir);
+void smb2_closedir(struct smb2_context *smb2, struct smb2dir *smb2dir);
 
 // VLCKit's own `stop` does not wait, and letting go of a player that is still stopping waits on whichever thread
 // lets go. This one, from libvlc.h of VLC 3.0.24, waits until everything is closed.

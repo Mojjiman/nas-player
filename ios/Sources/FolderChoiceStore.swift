@@ -29,21 +29,54 @@ final class FolderChoiceStore: ObservableObject {
         guard old != choice else { return }
         var next = choices
         next.byFolder[folder] = choice
-        do {
-            try FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(next).write(to: fileURL, options: .atomic)
-            choices = next
-        } catch {
-            AppLog.shared.add("폴더 그림을 저장하지 못했습니다: \(error.localizedDescription)")
-            return
-        }
+        guard save(next) else { return }
         guard case .photo(let file) = old else { return }
         do {
             try FileManager.default.removeItem(at: photoFolder.appendingPathComponent(file))
         } catch {
             AppLog.shared.add("전에 고른 사진을 지우지 못했습니다: \(error.localizedDescription)")
         }
+    }
+
+    private func save(_ next: FolderChoices) -> Bool {
+        do {
+            try FileManager.default.createDirectory(
+                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(next).write(to: fileURL, options: .atomic)
+            choices = next
+            return true
+        } catch {
+            AppLog.shared.add("폴더 그림을 저장하지 못했습니다: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    // MARK: Backup
+
+    /// The user's own photos, by their file names. One that is gone is left out.
+    func photoFiles() throws -> [String: Data] {
+        var photos: [String: Data] = [:]
+        for file in choices.photos {
+            let place = photoFolder.appendingPathComponent(file)
+            if FileManager.default.fileExists(atPath: place.path) { photos[file] = try Data(contentsOf: place) }
+        }
+        return photos
+    }
+
+    /// Adds the pictures of a backup to folders that have none of their own.
+    func merge(_ old: FolderChoices, photos: [String: Data], servers: [String: String]) {
+        var next = choices
+        next.merge(old, servers: servers)
+        guard next != choices else { return }
+        do {
+            try FileManager.default.createDirectory(at: photoFolder, withIntermediateDirectories: true)
+            for file in next.photos where !choices.photos.contains(file) {
+                try photos[file]?.write(to: photoFolder.appendingPathComponent(file), options: .atomic)
+            }
+        } catch {
+            AppLog.shared.add("백업의 폴더 사진을 저장하지 못했습니다: \(error.localizedDescription)")
+        }
+        _ = save(next)
     }
 
     /// Returns whether the picture could be used.

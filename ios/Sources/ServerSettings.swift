@@ -126,6 +126,20 @@ final class ServerSettings: ObservableObject {
         store(next)
     }
 
+    /// Adds what a backup has and this iPhone lacks. Returns the ids its servers have here, nil when it could
+    /// not be saved; `error` says why.
+    func merge(_ old: NASSetup, stashAddress address: String) -> [String: String]? {
+        error = nil
+        var next = nas
+        let ids = next.merge(old)
+        guard store(next) else { return nil }
+        if savedStashAddress.isEmpty, !address.isEmpty {
+            stashAddress = address
+            saveStash()
+        }
+        return ids
+    }
+
     private func forgetUnusedPasswords() {
         for server in nas.servers where server.isRemoved && passwords[server.id] != nil {
             do {
@@ -166,6 +180,8 @@ final class ServerSettings: ObservableObject {
     }
 
     // MARK: Stash
+
+    var savedStashAddress: String { UserDefaults.standard.string(forKey: Key.stashAddress) ?? "" }
 
     func saveStash() {
         UserDefaults.standard.set(stashAddress, forKey: Key.stashAddress)
