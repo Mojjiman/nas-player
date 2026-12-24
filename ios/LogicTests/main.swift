@@ -388,6 +388,12 @@ for (name, codec, starts) in recordings {
         check(place == sample.count && place > 100, "\(name): 길이로 이은 그림")
     }
     let last = starts[3]
+    let size = UInt64(bytes.count)
+    for offset in [0, bytes.count / 2 + 77] {
+        let end = TransportStream.end(of: Array(bytes[offset...]), at: UInt64(offset), size: size, program, clock)
+        check(end.map { (4_740...5_200).contains($0.lengthMs) } ?? false, "\(name): 끝에서 찾은 길이 \(end?.lengthMs ?? -1)")
+    }
+    check(TransportStream.end(of: [1, 2, 3], at: 5, size: 8, program, clock) == nil, "\(name): 끝에 그림이 없음")
     check(keyFrame(bytes, from: last + 188, program, isAtEnd: true) == nil, "\(name): 마지막 키프레임 뒤")
     // Far enough to see what kind of picture it is.
     let cut = Array(bytes[..<(last + (codec == .hevc ? 15 : 5) * 188)])
@@ -425,6 +431,146 @@ let fresh = NewVideoRules.newest(
     [found("[a]_x_20261210_0900.ts"), found("[b]_y_20261224_0100.ts"), found("[a]_z_20261209_2359.ts"), found("clip.ts"),
      found("[b]_y_20261224_0100.ts"), found("[c]_w_20261223_2300.ts")], now: christmas, calendar: calendar)
 check(fresh.map(\.title) == ["[b]_y_20261224_0100.ts", "[c]_w_20261223_2300.ts", "[a]_x_20261210_0900.ts"], "새 녹화 \(fresh.map(\.title))")
+
+// Backups.
+var kept = TagLibrary()
+let onFirst = VideoSource.nas(path: "/s/a.ts", serverID: NASServer.firstID)
+let onSecond = VideoSource.nas(path: "/s/b.ts", serverID: "two")
+let song = kept.add(ms: 60_000, to: onFirst, title: "a.ts", lengthMs: 9_000_000, now: day).tag
+kept.rename(song.id, to: "노래")
+_ = kept.setEnd(song.id, toMs: 90_000)
+_ = kept.add(ms: 5_000, to: onSecond, title: "b.ts", lengthMs: 0, now: day)
+var keptHistory = WatchHistory()
+keptHistory.opened(onFirst, title: "a.ts", now: day)
+keptHistory.watched(onFirst, toMs: 70_000, lengthMs: 9_000_000)
+keptHistory.opened(onSecond, title: "b.ts", now: day + 5)
+var keptNAS = NASSetup()
+keptNAS.servers = [NASServer(id: NASServer.firstID, host: "one", user: "me"), NASServer(id: "two", host: "other", user: "you")]
+keptNAS.addFolder(name: "녹화", path: "/s", serverID: NASServer.firstID)
+keptNAS.addFolder(name: "둘", path: "/t", serverID: "two")
+let keptChoices = FolderChoices(byFolder: ["/s/x": .photo(file: "p.jpg"), "two/t/y": .video(path: "/t/y/c.ts", title: "c")])
+let backup = Backup(
+    madeAt: day, tags: kept, history: keptHistory, nas: keptNAS, stashAddress: "http://stash", folderChoices: keptChoices,
+    folderPhotos: ["p.jpg": Data([1, 2, 3])],
+    settings: ["a": .flag(true), "b": .number(1.5), "c": .text("시간"), "d": .number(10)])
+do {
+    let data = try backup.encoded()
+    check(try Backup(data) == backup, "백업을 쓰고 읽기")
+    check(try backup.encoded() == data, "같은 내용은 같은 파일")
+    let text = String(decoding: data, as: UTF8.self)
+    check(!text.lowercased().contains("password"), "백업에 비밀번호 칸이 없다")
+    let newer = text.replacingOccurrences(of: #""format":1"#, with: #""format":2"#)
+    check(newer != text && (try? Backup(Data(newer.utf8))) == nil, "더 새로운 형식은 읽지 않는다")
+} catch {
+    check(false, "백업: \(error)")
+}
+let saver = UserDefaults(suiteName: "backup-check")!
+saver.set(true, forKey: "flag"); saver.set(10, forKey: "number"); saver.set("글", forKey: "text")
+check(SavedSetting(saver.object(forKey: "flag")) == .flag(true) && SavedSetting(saver.object(forKey: "number")) == .number(10)
+    && SavedSetting(saver.object(forKey: "text")) == .text("글") && SavedSetting(saver.object(forKey: "none")) == nil, "설정 값의 종류")
+saver.set(SavedSetting.number(10).value, forKey: "number")
+check(saver.object(forKey: "number") as? Int == 10, "정수 설정은 정수로 돌아온다")
+saver.removePersistentDomain(forName: "backup-check")
+
+let christmasFile = BackupName(christmas, install: "1a2b3c4d", calendar: calendar).file
+check(christmasFile == "cue-2026-12-24-1a2b3c4d.json", "백업 이름")
+check(BackupName.newestFirst(["x.json", "cue-2026-12-01-aa.json", ".cue-2026-12-03-bb.json.icloud", "cue-2026-12-02-aa.json.tmp"])
+    .map(\.file) == ["cue-2026-12-03-bb.json", "cue-2026-12-01-aa.json"], "백업 이름 읽기")
+
+// Onto a new installation where the other NAS was connected first, so that it carries the id of the first.
+var newNAS = NASSetup()
+_ = newNAS.saveServer(nil, host: "OTHER", user: "you")
+let ids = newNAS.merge(keptNAS)
+check(newNAS.servers.count == 2 && ids["two"] == NASServer.firstID && ids[NASServer.firstID] != NASServer.firstID, "서버의 새 이름")
+check(newNAS.folders.map(\.name) == ["녹화", "둘"] && newNAS.folders[1].serverID == NASServer.firstID, "폴더도 따라온다")
+var newTags = TagLibrary()
+check(newTags.merge(kept, servers: ids) == 2, "태그 되살리기")
+let movedFirst = VideoSource.nas(path: "/s/a.ts", serverID: ids[NASServer.firstID]!)
+check(newTags.video(for: movedFirst)?.tags == kept.video(for: onFirst)?.tags, "이름과 구간도 그대로")
+check(newTags.video(for: .smb(path: "/s/b.ts")) != nil, "첫 서버의 영상은 서버 이름 없이")
+let once = newTags
+check(newTags.merge(kept, servers: ids) == 0 && newTags == once, "두 번 되살려도 그대로")
+var ownTags = TagLibrary()
+_ = ownTags.add(ms: 60_300, to: onFirst, title: "a.ts", lengthMs: 0, now: day + 50)
+_ = ownTags.add(ms: 1_000, to: onFirst, title: "a.ts", lengthMs: 0, now: day + 50)
+check(ownTags.merge(kept) == 1 && ownTags.video(for: onFirst)!.tags.map(\.ms) == [1_000, 60_300], "지금 있는 태그가 먼저")
+var newHistory = WatchHistory()
+newHistory.opened(movedFirst, title: "a.ts", now: day - 5)
+newHistory.merge(keptHistory, servers: ids)
+check(newHistory.videos.map(\.title) == ["b.ts", "a.ts"] && newHistory.video(for: movedFirst)?.positionMs == 70_000, "나중에 본 기록이 남는다")
+var newChoices = FolderChoices()
+newChoices.merge(keptChoices, servers: ids)
+check(newChoices.byFolder["/t/y"] != nil && newChoices.byFolder[ids[NASServer.firstID]! + "/s/x"] == .photo(file: "p.jpg")
+    && newChoices.photos == ["p.jpg"], "폴더 그림")
+
+// Writing a backup that breaks off at any point leaves a whole one behind.
+final class PaperPlace: BackupPlace {
+    struct Broken: Error {}
+    let key = "paper", name = "paper"
+    let replacesAtOnce: Bool
+    var files: [String: Data] = [:]
+    /// Writes that still succeed.
+    var left = Int.max
+    init(replacesAtOnce: Bool = false) { self.replacesAtOnce = replacesAtOnce }
+    func names() -> [String] { files.keys.sorted() }
+    func read(_ name: String) throws -> Data {
+        guard let data = files[name] else { throw Broken() }
+        return data
+    }
+    func write(_ data: Data, as name: String) throws {
+        guard left > 0 else {
+            files[name] = data.prefix(data.count / 2)
+            throw Broken()
+        }
+        left -= 1
+        files[name] = data
+    }
+    func close() {}
+}
+do {
+    let today = BackupName(day: "2026-12-24", install: "old")
+    var later = backup
+    later.madeAt = day + 100
+    for good in 0...2 {
+        let paper = PaperPlace()
+        try paper.save(backup.encoded(), as: today)
+        paper.left = good
+        let isDone = (try? paper.save(later.encoded(), as: today)) != nil
+        let rest = try paper.backup(today)
+        check(isDone == (good == 2) && rest == (good == 0 ? backup : later), "쓰다 끊긴 백업 \(good)")
+        check(try paper.newest(notFrom: "new").backup == rest, "끊긴 뒤에도 찾는다 \(good)")
+    }
+    let paper = PaperPlace(replacesAtOnce: true)
+    try paper.save(backup.encoded(), as: BackupName(day: "2026-12-22", install: "old"))
+    check(paper.files.count == 1, "한 번에 바뀌는 곳에는 예비가 없다")
+    try paper.save(later.encoded(), as: BackupName(day: "2026-12-25", install: "new"))
+    paper.files["cue-2026-12-23-old.json"] = Data()
+    paper.files["cue-2026-12-24-newer.json"] = Data(#"{"format":99}"#.utf8)
+    let found = try paper.newest(notFrom: "new")
+    check(found.backup == backup && found.skipped == ["cue-2026-12-24-newer.json", "cue-2026-12-23-old.json"],
+          "읽을 수 없는 백업은 건너뛴다: \(found.skipped)")
+    check(try PaperPlace().newest(notFrom: "new").backup == nil, "빈 곳")
+
+    // As 0.9.0 wrote it. Has to stay readable.
+    let old = #"""
+        {"folderChoices":{"byFolder":{"/s/x":{"photo":{"file":"p.jpg"}}},"version":1},"folderPhotos":{"p.jpg":"AQID"},
+        "format":1,"history":{"version":1,"videos":[{"lengthMs":10,"openedAt":0,"positionMs":5,
+        "source":{"smb":{"path":"/s/a.ts"}},"title":"a"}]},"madeAt":800000000,
+        "nas":{"folders":[{"id":"6F9619FF-8B86-4011-B42D-00C04FC964FF","name":"s","path":"/s","serverID":"first"}],
+        "servers":[{"host":"host","id":"first","isRemoved":false,"user":"me"}],"version":1},
+        "settings":{"playbackRate":1.5,"playsNext":true,"tagOrder":"time"},"stashAddress":"",
+        "tags":{"version":1,"videos":[{"id":"6F9619FF-8B86-D011-B42D-00CF4FC964FF","lengthMs":10,
+        "source":{"smb":{"path":"/s/a.ts"}},"tags":[{"createdAt":0,"id":"6F9619FF-8B86-D011-B42D-00CF4FC964AA","ms":5,"name":"a"}],
+        "title":"a","updatedAt":0}]}}
+        """#
+    let read = try Backup(Data(old.utf8))
+    check(read.tags.tagCount == 1 && read.nas.folders.count == 1 && read.history.videos.count == 1
+        && read.settings["playsNext"] == .flag(true) && read.folderPhotos["p.jpg"]?.count == 3, "0.9.0의 백업")
+} catch {
+    check(false, "백업 저장: \(error)")
+}
+check(Backup.withoutSecrets("http://me:word@host:9999/?apikey=x#y") == "http://host:9999/", "주소 속 비밀번호와 키")
+check(Backup.withoutSecrets("http://host:9999") == "http://host:9999" && Backup.withoutSecrets("host") == "host", "보통 주소")
 
 // Single pictures: 100 of them, 40 ms apart, whatever the order in the file and however it is cut up for reading.
 for (name, codec, starts) in recordings {

@@ -5,7 +5,7 @@ import UIKit
 final class FolderChoiceStore: ObservableObject {
     @Published private(set) var choices = FolderChoices()
     private let fileURL = URL.applicationSupportDirectory.appendingPathComponent(AppConfig.folderChoicesFileName)
-    private let photoFolder = URL.applicationSupportDirectory.appendingPathComponent(AppConfig.folderPhotosFolderName)
+    private static let photoFolder = URL.applicationSupportDirectory.appendingPathComponent(AppConfig.folderPhotosFolderName)
 
     init() {
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
@@ -29,21 +29,54 @@ final class FolderChoiceStore: ObservableObject {
         guard old != choice else { return }
         var next = choices
         next.byFolder[folder] = choice
+        guard save(next) else { return }
+        guard case .photo(let file) = old else { return }
+        do {
+            try FileManager.default.removeItem(at: Self.photoFolder.appendingPathComponent(file))
+        } catch {
+            AppLog.shared.add("전에 고른 사진을 지우지 못했습니다: \(error.localizedDescription)")
+        }
+    }
+
+    private func save(_ next: FolderChoices) -> Bool {
         do {
             try FileManager.default.createDirectory(
                 at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(next).write(to: fileURL, options: .atomic)
             choices = next
+            return true
         } catch {
             AppLog.shared.add("폴더 그림을 저장하지 못했습니다: \(error.localizedDescription)")
-            return
+            return false
         }
-        guard case .photo(let file) = old else { return }
+    }
+
+    // MARK: Backup
+
+    /// The user's own photos, by their file names. One that is gone is left out. Not for the main thread.
+    static func photoFiles(_ choices: FolderChoices) throws -> [String: Data] {
+        var photos: [String: Data] = [:]
+        for file in choices.photos {
+            let place = photoFolder.appendingPathComponent(file)
+            if FileManager.default.fileExists(atPath: place.path) { photos[file] = try Data(contentsOf: place) }
+        }
+        return photos
+    }
+
+    /// Adds the pictures of a backup to folders that have none of their own.
+    func merge(_ old: FolderChoices, photos: [String: Data], servers: [String: String]) {
+        var next = choices
+        next.merge(old, servers: servers)
+        guard next != choices else { return }
         do {
-            try FileManager.default.removeItem(at: photoFolder.appendingPathComponent(file))
+            try FileManager.default.createDirectory(at: Self.photoFolder, withIntermediateDirectories: true)
+            for file in next.photos where !choices.photos.contains(file) {
+                try photos[file]?.write(to: Self.photoFolder.appendingPathComponent(file), options: .atomic)
+            }
         } catch {
-            AppLog.shared.add("전에 고른 사진을 지우지 못했습니다: \(error.localizedDescription)")
+            AppLog.shared.add("백업의 폴더 사진을 저장하지 못했습니다: \(error.localizedDescription)")
         }
+        _ = save(next)
     }
 
     /// Returns whether the picture could be used.
@@ -56,8 +89,8 @@ final class FolderChoiceStore: ObservableObject {
         }
         let file = UUID().uuidString + ".jpg"
         do {
-            try FileManager.default.createDirectory(at: photoFolder, withIntermediateDirectories: true)
-            try jpeg.write(to: photoFolder.appendingPathComponent(file), options: .atomic)
+            try FileManager.default.createDirectory(at: Self.photoFolder, withIntermediateDirectories: true)
+            try jpeg.write(to: Self.photoFolder.appendingPathComponent(file), options: .atomic)
         } catch {
             AppLog.shared.add("고른 사진을 저장하지 못했습니다: \(error.localizedDescription)")
             return false
@@ -67,7 +100,7 @@ final class FolderChoiceStore: ObservableObject {
     }
 
     func photo(_ file: String) async -> UIImage? {
-        let path = photoFolder.appendingPathComponent(file).path
+        let path = Self.photoFolder.appendingPathComponent(file).path
         return await Task.detached { UIImage(contentsOfFile: path)?.preparingForDisplay() }.value
     }
 }

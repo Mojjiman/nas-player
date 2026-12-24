@@ -26,18 +26,29 @@ jobs:
       # Xcode를 고정해 러너 기본값이 바뀌어도 빌드가 달라지지 않게 한다.
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # 브리징 헤더에 손으로 옮긴 선언이 새 판과 다르면 빌드는 되고 폰에서 메모리가 깨진다.
+      - name: Check bridging header
+        run: |
+          version=$(sed -n 's/^VERSION="\(.*\)"$/\1/p' scripts/fetch-vlckit.sh)
+          grep -qx "// Checked against MobileVLCKit $version" ios/Sources/NasPlayer-Bridging-Header.h || {
+            echo "::error::브리징 헤더는 다른 MobileVLCKit에 맞춘 것이다. libsmb2.h, libvlc.h와 다시 비교하고 Checked against 줄을 $version 으로 바꾼다."
+            exit 1
+          }
 
       - name: Check logic
         working-directory: ios
         run: |
           xcrun swiftc -o "$RUNNER_TEMP/logic" LogicTests/main.swift \
-            Sources/{AppConfig,TagLibrary,TimeMap,WatchHistory,PictureZoom,PlayItem,FolderPictures,SwipeSeek,NASSetup,VideoName,TagMoments,StallWatch,TransportStream,ScrubRules,SMBPlace,VideoList,FrameIndex,MP4,Matroska,BrightnessDrag,FrameStrip,NewVideos}.swift
+            Sources/{AppConfig,TagLibrary,TimeMap,WatchHistory,PictureZoom,PlayItem,FolderPictures,SwipeSeek,NASSetup,VideoName,TagMoments,StallWatch,TransportStream,ScrubRules,SMBPlace,VideoList,FrameIndex,MP4,Matroska,BrightnessDrag,FrameStrip,NewVideos,Backup}.swift
           "$RUNNER_TEMP/logic"
 
       - name: Restore MobileVLCKit
         id: vlckit
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ios/Frameworks
           key: vlckit-${{ hashFiles('scripts/fetch-vlckit.sh') }}
@@ -80,8 +91,10 @@ jobs:
           cd dist && zip -qry NasPlayer-unsigned.ipa Payload
           ls -la NasPlayer-unsigned.ipa
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: NasPlayer-unsigned-ipa-${{ matrix.runner }}
           path: dist/NasPlayer-unsigned.ipa
           retention-days: 14
+          # IPA는 이미 압축돼 있다.
+          compression-level: 0

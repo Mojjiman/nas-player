@@ -644,7 +644,8 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     private func findLengthIfMissing() {
         guard statedLengthMs <= 0, player.time.intValue > 0, let item else { return }
         if timeMap == nil, item.knownLengthMs > 0 { timeMap = TimeMap(lengthMs: item.knownLengthMs) }
-        guard probe == nil, !probeIsDone, !isStarved, player.time.intValue >= AppConfig.lengthProbeAfterMs else { return }
+        guard probe == nil, !probeIsDone, !isStarved,
+              LengthProbe.isQuick(item) || player.time.intValue >= AppConfig.lengthProbeAfterMs else { return }
         probe = LengthProbe(item) { [weak self] map in
             self?.probeIsDone = true
             if let map { self?.timeMap = map }
