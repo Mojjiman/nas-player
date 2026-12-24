@@ -444,6 +444,11 @@ private struct TagPanelRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
+        .accessibilityActions {
+            if moment.tag.endMs != nil {
+                Button(isRepeated ? "구간 반복 끝내기" : "구간 반복") { repeats(moment.tag) }
+            }
+        }
         .listRowInsets(EdgeInsets(top: 2, leading: 10, bottom: 2, trailing: 10))
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)

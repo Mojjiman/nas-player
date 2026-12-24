@@ -302,6 +302,7 @@ final class ThumbnailStore: ObservableObject {
         defer { endTurn(.quick) }
         guard !Task.isCancelled else { return nil }
         let loader = FolderLoader()
+        loader.isQuiet = true
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             loader.load(folder.url, serverID: folder.serverID, options: options) { done.resume() }
         }

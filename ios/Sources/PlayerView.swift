@@ -82,6 +82,15 @@ struct PlayerView: View {
     @State private var repeated: RangeRepeat?
     /// The key frame before the stretch, once it is found. nil until then.
     @State private var repeatPlace: SeekPlace?
+    /// The way to a tag, from the tap until the next jump.
+    private struct Goal: Equatable {
+        let ms: Int32
+        /// `jumps` of the player for which this holds.
+        let jump: Int
+        var isOnTheWay = true
+    }
+
+    @State private var goal: Goal?
     /// Where a tag button has just gone, while that is shown.
     @State private var jumpedTag: TimeTag?
     /// Starts by itself in a moment.
@@ -111,6 +120,12 @@ struct PlayerView: View {
     }
     /// Of the picture on the screen, which can be one the user stepped to.
     private var shownMs: Int32 { reader.step?.ms ?? model.positionMs }
+    /// Where the user is among the tags: a jump to a tag ends on the key frame before it.
+    private var tagMs: Int32 {
+        guard let goal, goal.jump == model.jumps else { return shownMs }
+        let isBefore = shownMs < goal.ms && shownMs >= goal.ms - AppConfig.repeatEarlyMs
+        return goal.isOnTheWay || isBefore ? goal.ms : shownMs
+    }
     private var showsSteps: Bool { reader.canStep && model.isSettled && !model.isPlaying && !isAway }
     private var showsTagNote: Bool { savedTag != nil || (showControls && (openRange != nil || repeated != nil)) }
     private var pictureFrame: PictureFrame { PictureFrame(screen: screen, aspect: model.pictureAspect) }
@@ -338,8 +353,8 @@ struct PlayerView: View {
 
     private var tagPanel: some View {
         TagPanel(
-            moments: moments, item: item, positionMs: shownMs, repeatedID: repeated?.tagID,
-            seek: { model.seek(toMs: $0) }, repeats: toggleRepeat, close: closePanel)
+            moments: moments, item: item, positionMs: tagMs, repeatedID: repeated?.tagID, seek: go,
+            repeats: toggleRepeat, close: closePanel)
     }
 
     @ViewBuilder private func list(_ panel: Panel) -> some View {
@@ -415,23 +430,41 @@ struct PlayerView: View {
     }
 
     private func jump(to tag: TimeTag) {
-        model.seek(toMs: tag.ms)
+        go(toMs: tag.ms)
         jumpedTag = tag
+    }
+
+    /// By its time alone a jump in a recording can end up seconds behind the tag. So the key frame before it is
+    /// looked for first.
+    private func go(toMs ms: Int32) {
+        let wish = Goal(ms: ms, jump: model.jumps)
+        goal = wish
+        func leave(_ place: SeekPlace?) {
+            // Meanwhile the user may have gone somewhere else.
+            guard goal == wish, wish.jump == model.jumps, scrubbing == nil else { return }
+            model.seek(toMs: place?.ms ?? ms, position: place?.position)
+            goal = Goal(ms: ms, jump: model.jumps, isOnTheWay: false)
+        }
+        reader.findKey(beforeMs: ms, map: model.seekMap, found: leave)
+        guard goal == wish else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(AppConfig.tagKeyPatience))
+            leave(nil)
+        }
     }
 
     // MARK: Repeating
 
     private func toggleRepeat(_ tag: TimeTag) {
         guard repeated?.tagID != tag.id, let range = RangeRepeat(tag) else { return repeated = nil }
-        startRepeat(range)
-        model.seek(toMs: range.startMs)
-        if !model.isPlaying { togglePlay() }
-    }
-
-    private func startRepeat(_ range: RangeRepeat) {
         repeated = range
         repeatPlace = nil
         findRepeatPlace()
+        if !model.isPlaying {
+            reader.endSteps()
+            model.togglePlay()
+        }
+        go(toMs: range.startMs)
     }
 
     /// By its time alone a jump in a recording can miss the first seconds of the stretch.
@@ -443,7 +476,8 @@ struct PlayerView: View {
     }
 
     private func watchRepeat() {
-        guard let repeated, scrubbing == nil, model.isAtUserPosition else { return }
+        let isOnTheWay = goal.map { $0.isOnTheWay && $0.jump == model.jumps } ?? false
+        guard let repeated, scrubbing == nil, model.isAtUserPosition, !isOnTheWay else { return }
         switch repeated.verdict(at: model.positionMs) {
         case .inside: break
         case .over: if model.isPlaying { playAgain() }
@@ -488,14 +522,14 @@ struct PlayerView: View {
                         text: "\(Clock.text(tag.ms))부터", action: "여기까지", isEnabled: tag.canEnd(atMs: shownMs),
                         act: { endRange(openRange) }, second: ToastAction(title: "취소") { self.openRange = nil }
                     ) {
-                        Image(systemName: "arrow.right.to.line").foregroundStyle(TagStyle.accent)
+                        Image(systemName: "arrow.right.to.line").foregroundStyle(TagStyle.accent).accessibilityHidden(true)
                     }
                 } else if let repeated {
                     GlassToast(
                         text: Clock.text(repeated.startMs) + "–" + Clock.text(repeated.endMs), action: "반복 끝내기",
                         act: { self.repeated = nil }
                     ) {
-                        Image(systemName: "repeat").foregroundStyle(TagStyle.accent)
+                        Image(systemName: "repeat").foregroundStyle(TagStyle.accent).accessibilityHidden(true)
                     }
                 }
                 Spacer()
@@ -1071,7 +1105,7 @@ struct PlayerView: View {
     /// The list of tags between the ways to the one before and the one after.
     private var tagsButton: some View {
         HStack(spacing: 0) {
-            tagJump("backward.end.fill", "이전 태그", to: tags.previous(before: shownMs))
+            tagJump("backward.end.fill", "이전 태그", to: tags.previous(before: tagMs))
             Button { act { toggle(.tags) } } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "bookmark.fill").foregroundStyle(TagStyle.accent)
@@ -1084,7 +1118,7 @@ struct PlayerView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("태그 \(tags.count)개 보기")
-            tagJump("forward.end.fill", "다음 태그", to: tags.next(after: shownMs))
+            tagJump("forward.end.fill", "다음 태그", to: tags.next(after: tagMs))
         }
         .glassEffect(.regular.interactive(), in: .capsule)
     }

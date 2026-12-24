@@ -66,10 +66,12 @@ enum AppConfig {
     /// VLC reports times a little apart, so a jump to a tag can seem to stop just before it.
     static let tagReachedMs: Int32 = 1500
     static let tagBackMs: Int32 = 3000
-    static let tagToastTime: TimeInterval = 4
+    static let tagToastTime: TimeInterval = 5
     /// Further away from a repeated stretch than this the user has gone somewhere else.
     static let repeatEarlyMs: Int32 = 20_000
     static let repeatLateMs: Int32 = 5_000
+    /// So long the exact place of a tag is looked for; after that its time has to do.
+    static let tagKeyPatience: TimeInterval = 1.5
     static let tagJumpNoteTime: TimeInterval = 1.5
     static let tagUndoTime: TimeInterval = 5
     static let commonTagNames = 8
