@@ -1,4 +1,3 @@
-import AVFoundation
 import MobileVLCKit
 import UIKit
 
@@ -91,6 +90,9 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     /// Opened again for a video that was paused.
     private var pausesOnArrival = false
     private var returnedAt: Date?
+    private var sound: SoundWatch?
+    /// Paused because something else needed the sound.
+    private var isInterrupted = false
     /// During a drag the video waits, paused, where the finger rests.
     private var held: Held?
     /// VLC's count when the last jump landed: later pictures are from the new place.
@@ -120,6 +122,8 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         let fromMs: Int32
         let wasPlaying: Bool
         var atMs: Int32
+        /// The scene from before the drag, for when it is broken off.
+        let picture: UIView?
     }
 
     private struct PendingSeek {
@@ -152,13 +156,8 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     }
 
     func start(_ item: PlayItem, fromMs startMs: Int32?, rate: Double) {
-        do {
-            // Without the playback category the silent switch mutes videos.
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-            try AVAudioSession.sharedInstance().setActive(true)
-        } catch {
-            AppLog.shared.add("오디오 세션 오류: \(error.localizedDescription)")
-        }
+        SoundWatch.enter()
+        sound = SoundWatch { [weak self] in self?.soundChanged($0) }
         self.item = item
         self.rate = rate
         surface.backgroundColor = .black
@@ -169,6 +168,31 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         open(item, fromMs: startMs)
         timer = Timer.scheduledTimer(withTimeInterval: AppConfig.statsInterval, repeats: true) { [weak self] _ in
             self?.updateStats()
+        }
+    }
+
+    /// VLC does not start its sound again by itself after an interruption, only after a pause.
+    private func soundChanged(_ change: SoundWatch.Change) {
+        guard timer != nil else { return }
+        switch change {
+        case .interrupted:
+            // During a drag it is paused already.
+            guard shouldPlay, away == nil, held == nil, retryTask == nil, !hasEnded, !hasFailed else { return }
+            isInterrupted = true
+            shouldPlay = false
+            player.pause()
+        case .mayGoOn where isInterrupted:
+            isInterrupted = false
+            shouldPlay = true
+            guard away == nil else { return }
+            if isStale { reopen(atMs: positionMs) } else { player.play() }
+        case .mayGoOn, .over:
+            isInterrupted = false
+            // VLC now takes the sound of a paused video for running, and the next jump would wait for it.
+            if !player.isPlaying { SoundWatch.releaseWaitingPlayers() }
+        case .lost:
+            guard away == nil, !isStale, !hasEnded, !hasFailed else { return }
+            reopen(atMs: positionMs, paused: !shouldPlay)
         }
     }
 
@@ -190,6 +214,8 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         }
         usePlayer(VLCMediaPlayer())
         oldCanvas.removeFromSuperview()
+        // The new one has no sound yet.
+        SoundWatch.releaseWaitingPlayers()
         retire(old)
     }
 
@@ -222,10 +248,10 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         cover(with: whole)
     }
 
-    private func retire(_ old: VLCMediaPlayer) {
+    private func retire(_ old: VLCMediaPlayer, then done: @escaping () -> Void = {}) {
         old.delegate = nil
         // VLC raises an exception when the picture goes away under a snapshot.
-        snapshots.async { old.retire() }
+        snapshots.async { old.retire(then: done) }
     }
 
     private func open(_ item: PlayItem, fromMs startMs: Int32?) {
@@ -258,7 +284,9 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         probe?.cancel()
         retryTask?.cancel()
         AppLog.shared.add("재생 끝: \(summary)")
-        retire(player)
+        sound = nil
+        if isStarved { SoundWatch.releaseWaitingPlayers() }
+        retire(player) { SoundWatch.leave() }
     }
 
     /// The app goes off the screen.
@@ -276,6 +304,9 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         AppLog.shared.add("화면을 떠남: \(state)")
         if player.isPlaying { player.pause() }
         isPlaying = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + AppConfig.soundOffDelay) { [weak self] in
+            if self?.away != nil { SoundWatch.turnOff() }
+        }
     }
 
     /// The app is on the screen again. Its old connection may be dead without VLC noticing.
@@ -318,7 +349,9 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         guard isUnderWay, retryTask == nil, away == nil, !isStale, !hasEnded, !hasFailed, lengthMs > 0 else { return }
         if let held, abs(held.atMs - ms) < AppConfig.holdToleranceMs { return }
         if held == nil {
-            held = Held(fromMs: positionMs, wasPlaying: shouldPlay, atMs: ms)
+            held = Held(
+                fromMs: positionMs, wasPlaying: shouldPlay, atMs: ms,
+                picture: canvas.snapshotView(afterScreenUpdates: false))
             shouldPlay = false
             if player.isPlaying { player.pause() }
         }
@@ -335,7 +368,11 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         }
         self.held = nil
         let target = place?.ms ?? held.fromMs
-        if place != nil, let picture { coverWithPreview(picture) }
+        if place != nil {
+            if let picture { coverWithPreview(picture) }
+        } else if let picture = held.picture {
+            cover(with: picture)
+        }
         if held.wasPlaying { shouldPlay = true }
         if abs(target - held.atMs) >= AppConfig.holdToleranceMs { seek(toMs: target, position: place?.position) }
         // Without asking whether it plays: a pause from a moment ago may not have reached VLC yet.
@@ -344,6 +381,7 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
 
     func togglePlay() {
         guard retryTask == nil else { return }
+        isInterrupted = false
         if isStale {
             reopen(atMs: positionMs)
         } else if pausesOnArrival {
@@ -385,7 +423,7 @@ final class PlayerModel: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             "\(Int(watch.secondsStopped))초 동안, 시간 \(player.time.intValue / 1000)초, 자리 \(positionMs / 1000)초",
             String(format: "위치 %.4f, 읽은 양 %d, %.1fMbps", player.position, counts?.readBytes ?? 0, stats.inputMbps),
             "디코드 \(counts?.decodedVideo ?? 0), 표시 \(counts?.displayedPictures ?? 0), 버림 \(counts?.lostPictures ?? 0)",
-            otherReaders(),
+            "소리 \(SoundWatch.route)", otherReaders(),
         ]
         AppLog.shared.add(parts.joined(separator: ", "))
         probe?.cancel()

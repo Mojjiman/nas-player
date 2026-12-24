@@ -38,8 +38,7 @@ final class FileCopier: NSObject, VLCMediaPlayerDelegate {
 
     private func close() {
         timeout?.invalidate()
-        player?.delegate = nil
-        player?.stop()
+        player?.retire()
         player = nil
     }
 

@@ -170,23 +170,34 @@ struct SeekLabel: View {
 
 /// Shows during a drag where to pull the finger to give up the jump, and that it is there.
 struct CancelHint: View {
-    let isActive: Bool
+    let pull: CancelPull
     let fromMs: Int32
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
 
     var body: some View {
-        Label(
-            isActive ? "손을 놓으면 취소 · \(Clock.text(fromMs))에서 계속" : "위로 올리면 취소",
-            systemImage: isActive ? "xmark.circle.fill" : "chevron.up")
-            .font(isActive ? .headline.monospacedDigit() : .footnote)
-            .foregroundStyle(.white.opacity(isActive ? 1 : 0.8))
-            .padding(.horizontal, isActive ? 18 : 12)
-            .frame(height: isActive ? 44 : 28)
-            .glassEffect(.regular.tint(isActive ? Color.red.opacity(0.6) : Color.black.opacity(0.35)), in: .capsule)
-            // The rows below must not move under the finger.
-            .frame(height: 44)
-            .frame(maxWidth: .infinity)
-            .animation(.snappy(duration: 0.2), value: isActive)
-            .allowsHitTesting(false)
+        ZStack {
+            // Two texts that fade into each other; one that changed its size and font jumped.
+            if pull.isActive {
+                Label("손을 놓으면 취소 · \(Clock.text(fromMs))에서 계속", systemImage: "xmark.circle.fill")
+                    .font(.headline.monospacedDigit())
+                    .fixedSize()
+            } else {
+                Label("위로 올리면 취소", systemImage: "chevron.up").font(.footnote).fixedSize().opacity(0.8)
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, pull.isActive ? 18 : 12)
+        .frame(height: pull.isActive ? 44 : 28)
+        .glassEffect(.regular.tint(pull.isActive ? .red.opacity(0.6) : .black.opacity(0.35)), in: .capsule)
+        // It comes along with the finger a little, and settles where it belongs once that is far enough.
+        .scaleEffect(reducesMotion || pull.isActive ? 1 : 1 + 0.12 * pull.share)
+        .offset(y: reducesMotion ? 0 : -14 * pull.share)
+        // The rows below must not move under the finger.
+        .frame(height: 44)
+        .frame(maxWidth: .infinity)
+        .animation(reducesMotion ? nil : .spring(duration: 0.4, bounce: 0.25), value: pull.isActive)
+        .animation(reducesMotion ? nil : .interactiveSpring, value: pull.share)
+        .allowsHitTesting(false)
     }
 }
 

@@ -53,8 +53,8 @@ struct PlayerView: View {
     @State private var dragFromMs: Int32 = 0
     /// The picture from the lists, until the preview has its own.
     @State private var thumbnail: UIImage?
-    /// The finger was pulled up from the seek bar: letting go now changes nothing.
-    @State private var isCancelling = false
+    /// How far the finger was pulled up from the seek bar.
+    @State private var pull = CancelPull()
     /// What the taps on one side have added up to, while that is shown.
     @State private var skips: SkipSeries?
     /// A finger rests on the picture and the video runs faster.
@@ -104,6 +104,9 @@ struct PlayerView: View {
     }
     private var pictureFrame: PictureFrame { PictureFrame(screen: screen, aspect: model.pictureAspect) }
 
+    /// Letting go now changes nothing.
+    private var isCancelling: Bool { pull.isActive }
+
     private var isLandscape: Bool { screen.width > screen.height }
 
     private var needsPreview: Bool { showControls && model.isSettled && !isAway }
@@ -138,7 +141,10 @@ struct PlayerView: View {
             ZStack {
                 VideoSurface(view: model.surface)
                 if scrubbing != nil, reader.isUsable, let picture = reader.picture { scrubPicture(picture.image) }
-                if isCancelling { Color.black.opacity(0.6) }
+                // Darker with every point the finger goes up.
+                Color.black
+                    .opacity(isCancelling ? 0.6 : 0.35 * pull.share)
+                    .animation(.smooth(duration: 0.25), value: pull)
             }
             .scaleEffect(zoom.scale)
             .offset(zoom.offset)
@@ -557,9 +563,9 @@ struct PlayerView: View {
     }
 
     /// The jump waits until the finger comes back down or is lifted.
-    private func setCancelling(_ value: Bool) {
-        isCancelling = value
-        if value { restTask?.cancel() }
+    private func setPull(_ value: CancelPull) {
+        pull = value
+        if value.isActive { restTask?.cancel() }
     }
 
     private func scrub(to ms: Double) {
@@ -583,8 +589,11 @@ struct PlayerView: View {
         restTask?.cancel()
         let targetMs = seeks ? scrubbing.map { Int32($0) } : nil
         model.letGo(at: targetMs.map(place), picture: targetMs.flatMap(lastPicture))
-        scrubbing = nil
-        isCancelling = false
+        // After giving up, the scene from before fades back in.
+        withAnimation(seeks ? nil : .smooth(duration: 0.3)) {
+            scrubbing = nil
+            pull = CancelPull()
+        }
         preview.end()
         reader.end()
     }
@@ -788,8 +797,12 @@ struct PlayerView: View {
         VStack(spacing: 6) {
             if let scrubbing {
                 // Swiping on the picture has no bar to pull away from.
-                if swipe == nil { CancelHint(isActive: isCancelling, fromMs: dragFromMs) }
-                previewRow(ms: scrubbing).opacity(isCancelling ? 0 : 1)
+                if swipe == nil { CancelHint(pull: pull, fromMs: dragFromMs) }
+                // On the way up it fades and sinks towards the bar.
+                previewRow(ms: scrubbing)
+                    .opacity(isCancelling ? 0 : 1 - 0.5 * pull.share)
+                    .scaleEffect(isCancelling && !reducesMotion ? 0.85 : 1, anchor: .bottom)
+                    .animation(.smooth(duration: 0.3), value: pull)
             } else {
                 HStack(spacing: 10) {
                     if !tags.isEmpty { tagsButton }
@@ -814,10 +827,13 @@ struct PlayerView: View {
     private var timeRow: some View {
         let ms = isCancelling ? Double(dragFromMs) : scrubbing ?? Double(model.positionMs)
         return HStack(spacing: 12) {
-            Text(Clock.text(Int32(ms))).fixedSize()
+            Text(Clock.text(Int32(ms)))
+                .fixedSize()
+                .contentTransition(.numericText())
+                .animation(reducesMotion ? nil : .smooth(duration: 0.35), value: isCancelling)
             SeekBar(
                 ms: ms, lengthMs: Double(model.lengthMs), marks: tags, isScrubbing: scrubbing != nil,
-                scrub: scrub, cancelling: setCancelling, ended: endScrubbing)
+                scrub: scrub, pulled: setPull, ended: endScrubbing)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.bottomSpace)) } action: { track = $0 }
             Button { act { showsRemaining.toggle() } } label: {
                 Text(lengthText(atMs: Int32(ms)))

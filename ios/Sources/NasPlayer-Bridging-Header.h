@@ -42,3 +42,7 @@ int smb2_fstat_async(struct smb2_context *smb2, struct smb2fh *fh, struct smb2_s
                      smb2_command_cb cb, void *cb_data);
 int smb2_pread_async(struct smb2_context *smb2, struct smb2fh *fh, uint8_t *buf, uint32_t count, uint64_t offset,
                      smb2_command_cb cb, void *cb_data);
+
+// VLCKit's own `stop` does not wait, and letting go of a player that is still stopping waits on whichever thread
+// lets go. This one, from libvlc.h of VLC 3.0.24, waits until everything is closed.
+void libvlc_media_player_stop(void *player);

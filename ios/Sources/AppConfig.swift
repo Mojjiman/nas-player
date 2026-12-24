@@ -20,7 +20,9 @@ enum AppConfig {
     static let shortReadOptions = ["prefetch-buffer-size": 2048, "prefetch-read-size": 262_144]
 
     /// Playback is stuck when neither the time moves nor data arrives for this long.
-    static let stallTime: TimeInterval = 8
+    static let stallTime: TimeInterval = 6
+    /// VLC pauses a moment after it was asked to; only then the sound can be turned off.
+    static let soundOffDelay: TimeInterval = 0.5
     static let stallOpenTime: TimeInterval = 15
     static let stallSampleGap: TimeInterval = 4
     /// From here on the waiting is shown, and everything else that reads from the NAS gives way.
@@ -127,6 +129,9 @@ enum AppConfig {
     /// Pulling the finger this far up from the bar gives up the jump; coming back this near takes it up again.
     static let cancelReach = 80.0
     static let cancelReturn = 60.0
+    /// The first part of the way up shows nothing yet, so that a slanting drag does not flicker.
+    static let cancelSlack = 16.0
+    static let cancelGlideTime: TimeInterval = 0.4
 
     /// After resting on the seek bar this long, a finger moves the position in small steps, as long as it
     /// stays this near (in points). Ten points are about one key frame.

@@ -21,20 +21,3 @@ final class AbsenceWatch {
         }.store(in: &links)
     }
 }
-
-extension VLCMediaPlayer {
-    /// Stopping waits for whatever the player is stuck in, and so does every question to it until then.
-    /// So it is stopped elsewhere, and nobody may ask it anything after this.
-    func retire() {
-        delegate = nil
-        // VLC does not hold on to the view it draws into.
-        let canvas = drawable
-        DispatchQueue.global(qos: .utility).async {
-            self.stop()
-            DispatchQueue.main.async {
-                self.drawable = nil
-                withExtendedLifetime(canvas) {}
-            }
-        }
-    }
-}

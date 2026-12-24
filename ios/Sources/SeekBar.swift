@@ -7,8 +7,8 @@ struct SeekBar: View {
     let marks: [TimeTag]
     let isScrubbing: Bool
     let scrub: (Double) -> Void
-    /// The finger went up into the area where letting go changes nothing, or came back from it.
-    let cancelling: (Bool) -> Void
+    /// The finger went up, towards the area where letting go changes nothing, or came back from it.
+    let pulled: (CancelPull) -> Void
     /// False when the finger was pulled up, or when the system took it away: then nothing should jump.
     let ended: (_ isCompleted: Bool) -> Void
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
@@ -17,6 +17,9 @@ struct SeekBar: View {
     @GestureState private var isTouched = false
     @State private var fine = FineScrub()
     @State private var pull = CancelPull()
+    /// The line is on its way back to where the video was, or to the finger that has returned.
+    @State private var glides = false
+    @State private var glideTask: Task<Void, Never>?
     @State private var restTask: Task<Void, Never>?
     /// Where the finger was when it last moved noticeably.
     @State private var restX: Double?
@@ -47,6 +50,8 @@ struct SeekBar: View {
             .contentShape(Rectangle().inset(by: -AppConfig.barReach))
             .gesture(drag(width: width), isEnabled: lengthMs > 0)
             .animation(reducesMotion ? nil : .snappy(duration: 0.2), value: isScrubbing)
+            .animation(
+                glides && !reducesMotion ? .interactiveSpring(response: 0.3, dampingFraction: 0.9) : nil, value: share)
         }
         .onChange(of: isTouched) { _, isTouched in
             guard !isTouched else { return }
@@ -63,8 +68,9 @@ struct SeekBar: View {
         .accessibilityRepresentation {
             Slider(value: Binding(get: { lengthMs > 0 ? min(ms, lengthMs) : 0 }, set: step), in: 0...max(1, lengthMs))
                 .accessibilityLabel("재생 위치")
-                .accessibilityValue(Clock.text(Int32(ms)))
         }
+        // Out here: on the slider it was not used, and the milliseconds were read out.
+        .accessibilityValue(Clock.text(Int32(ms)))
     }
 
     /// A slider would go a tenth of the video at a time, far too much for hours of it.
@@ -81,9 +87,10 @@ struct SeekBar: View {
                 guard width > 0 else { return }
                 let offset = grip ?? Self.grip(at: finger.startLocation.x - width * share)
                 grip = offset
-                let wasCancelling = pull.isActive
+                let before = pull
                 pull.move(up: -finger.translation.height)
-                if pull.isActive != wasCancelling { cancelling(pull.isActive) }
+                if pull.isActive != before.isActive { glide() }
+                if pull != before { pulled(pull) }
                 guard !pull.isActive else {
                     restTask?.cancel()
                     restX = nil
@@ -114,6 +121,15 @@ struct SeekBar: View {
             guard !Task.isCancelled else { return }
             if !fine.isActive { rests += 1 }
             fine.rest(atX: x, ms: ms)
+        }
+    }
+
+    private func glide() {
+        glides = true
+        glideTask?.cancel()
+        glideTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(AppConfig.cancelGlideTime))
+            if !Task.isCancelled { glides = false }
         }
     }
 

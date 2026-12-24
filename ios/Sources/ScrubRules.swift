@@ -105,12 +105,15 @@ struct FineScrub {
 }
 
 /// Pulling the finger up from the seek bar gives up the jump.
-struct CancelPull {
+struct CancelPull: Equatable {
     private(set) var isActive = false
+    /// How far on the way to giving up the finger is, 0...1.
+    private(set) var share = 0.0
 
     /// `up` is how far above the place it came down the finger is.
     mutating func move(up: Double) {
         isActive = up > (isActive ? AppConfig.cancelReturn : AppConfig.cancelReach)
+        share = min(1, max(0, (up - AppConfig.cancelSlack) / (AppConfig.cancelReach - AppConfig.cancelSlack)))
     }
 }
 
